@@ -1,0 +1,42 @@
+extern crate gpui_kit as gpui;
+
+mod agent;
+mod backdrop;
+mod chat;
+mod config;
+mod form;
+mod model;
+mod sessions;
+mod theme;
+mod ui_tools;
+mod workspace;
+
+use gpui_kit::*;
+
+fn main() {
+    let config = config::Config::load();
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        cx.set_global(config.clone());
+        theme::install(&config, cx);
+        workspace::bind_keys(cx);
+        cx.activate(true);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("omp".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let config = config.clone();
+            cx.new(|cx| workspace::Workspace::new(config, window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
+}

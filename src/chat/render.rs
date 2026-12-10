@@ -1,0 +1,581 @@
+use super::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use crate::config::Config;
+use crate::form::{Field as FormField, Form, Node as FormNode, TextEntity};
+
+const WORDMARK: &str = r"
+   ___  __  __ ____
+  / _ \|  \/  |  _ \
+ | | | | |\/| | |_) |
+ | |_| | |  | |  __/
+  \___/|_|  |_|_|
+";
+
+impl ChatView {
+    fn header(&self, p: Palette) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .h(px(44.))
+            .px_5()
+            .gap_3()
+            .items_center()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(p.border)
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(self.title.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(p.surface_hi)
+                    .text_color(p.muted)
+                    .child(sessions::project_label(&self.cwd.to_string_lossy())),
+            )
+            .when(self.streaming, |d| d.child(div().text_xs().text_color(p.accent).child("● working")))
+            .when(self.starting, |d| d.child(div().text_xs().text_color(p.muted).child("starting omp…")))
+    }
+
+    fn render_item(&self, ix: usize, item: &VItem, p: Palette, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let last_live = self.live == Some(ix);
+        match item {
+            VItem::User { text, images, pending } => h_flex()
+                .w_full()
+                .justify_end()
+                .child(
+                    v_flex()
+                        .max_w(px(640.))
+                        .px_4()
+                        .py_2p5()
+                        .rounded_2xl()
+                        .bg(p.surface_hi)
+                        .text_color(if *pending { p.muted } else { p.text })
+                        .text_sm()
+                        .child(text.clone())
+                        .when(*images > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{images} image(s)")))),
+                )
+                .into_any_element(),
+            VItem::Notice { text, error } => div()
+                .w_full()
+                .text_xs()
+                .text_color(if *error { p.danger } else { p.muted })
+                .child(text.clone())
+                .into_any_element(),
+            VItem::Assistant { blocks } => v_flex()
+                .w_full()
+                .gap_3()
+                .children(blocks.iter().enumerate().map(|(bi, block)| match block {
+                    VBlock::Text { state, .. } => div()
+                        .w_full()
+                        .text_sm()
+                        .text_color(p.text)
+                        .child(TextView::new(state).selectable(true).stream_fade(last_live && self.streaming))
+                        .into_any_element(),
+                    VBlock::Thinking(text) => {
+                        let key = format!("think-{ix}-{bi}");
+                        let open = self.expanded.contains(&key);
+                        let k = key.clone();
+                        v_flex()
+                            .id(SharedString::from(key))
+                            .gap_1()
+                            .child(
+                                div()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .italic()
+                                    .text_color(p.muted)
+                                    .child(format!("{} Thinking", if open { "▾" } else { "▸" }))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                        if !this.expanded.remove(&k) {
+                                            this.expanded.insert(k.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(open, |d| {
+                                d.child(div().pl_3().border_l_1().border_color(p.border).text_xs().text_color(p.muted).child(text.clone()))
+                            })
+                            .into_any_element()
+                    }
+                    VBlock::Tool(tool) => self.render_tool(tool, p, mono.clone(), cx),
+                }))
+                .into_any_element(),
+        }
+    }
+
+    fn render_tool(&self, tool: &ToolBlock, p: Palette, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("tool-{}", tool.id);
+        let open = self.expanded.contains(&key);
+        let k = key.clone();
+        let glyph = match tool.name.as_str() {
+            "bash" => "$",
+            "read" => "◧",
+            "write" | "edit" => "✎",
+            "grep" | "find" | "glob" | "search" => "⌕",
+            "task" => "⛭",
+            "web_search" | "browser" => "◎",
+            _ => "◆",
+        };
+        let (status, status_color) = if tool.running {
+            ("running", p.accent)
+        } else if tool.is_error {
+            ("failed", p.danger)
+        } else {
+            ("done", p.ok)
+        };
+        let args_text = if tool.args.is_null() { String::new() } else { serde_json::to_string_pretty(&tool.args).unwrap_or_default() };
+        v_flex()
+            .id(SharedString::from(key))
+            .w_full()
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&k) {
+                            this.expanded.insert(k.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().w(px(14.)).text_color(p.muted).child(glyph))
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(tool.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(tool_summary(tool)))
+                    .child(div().text_xs().text_color(status_color).child(status)),
+            )
+            .when(open, |d| {
+                d.child(
+                    v_flex()
+                        .px_3()
+                        .pb_2()
+                        .gap_2()
+                        .font_family(mono)
+                        .text_xs()
+                        .when(!args_text.is_empty(), |d| {
+                            d.child(div().max_h(px(180.)).overflow_hidden().text_color(p.muted).child(args_text))
+                        })
+                        .when_some(tool.result.clone(), |d, result| {
+                            d.child(
+                                div()
+                                    .max_h(px(280.))
+                                    .overflow_hidden()
+                                    .text_color(if tool.is_error { p.danger } else { p.text })
+                                    .child(result),
+                            )
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_dialog(&self, dialog: &Dialog, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let panel = || v_flex().w_full().gap_2().p_3().rounded_xl().border_1().border_color(p.accent).bg(p.surface_hi);
+        match dialog {
+            Dialog::Select { id, title, options, details } => panel()
+                .child(div().text_sm().text_color(p.text).child(title.clone()))
+                .child(h_flex().flex_wrap().gap_2().children(options.iter().enumerate().map(|(i, label)| {
+                    let id = id.clone();
+                    let value = label.clone();
+                    let mut b = Button::new(SharedString::from(format!("sel-{}-{i}", id))).small().label(label.clone());
+                    b = if i == 0 { b.primary() } else { b.outline() };
+                    let _ = details.get(i);
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_value(&id, value.clone());
+                        cx.notify();
+                    }))
+                })))
+                .into_any_element(),
+            Dialog::Confirm { id, title, message } => {
+                let (a, b) = (id.clone(), id.clone());
+                panel()
+                    .child(div().text_sm().text_color(p.text).child(title.clone()))
+                    .child(div().text_xs().text_color(p.muted).child(message.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new("confirm-yes").small().primary().label("Yes").on_click(cx.listener(move |this, _, _, cx| {
+                                this.answer_confirm(&a, true);
+                                cx.notify();
+                            })))
+                            .child(Button::new("confirm-no").small().outline().label("No").on_click(cx.listener(move |this, _, _, cx| {
+                                this.answer_confirm(&b, false);
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element()
+            }
+            Dialog::Input { id, title, input } => {
+                let (a, b) = (id.clone(), id.clone());
+                let input_a = input.clone();
+                panel()
+                    .child(div().text_sm().text_color(p.text).child(title.clone()))
+                    .child(Input::new(input))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new("input-ok").small().primary().label("Submit").on_click(cx.listener(move |this, _, _, cx| {
+                                let value = input_a.read(cx).value().to_string();
+                                this.answer_value(&a, value);
+                                cx.notify();
+                            })))
+                            .child(Button::new("input-cancel").small().outline().label("Cancel").on_click(cx.listener(move |this, _, _, cx| {
+                                this.answer_cancel(&b);
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element()
+            }
+            Dialog::Form { id, form, error } => self.render_form(id, form, error.as_deref(), p, cx),
+        }
+    }
+
+    fn render_form(&self, id: &str, form: &Form, error: Option<&str>, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let row = |key: String, on: bool, multi: bool, label: String, handler: Box<dyn Fn(&mut Self, &mut Context<Self>)>, cx: &mut Context<Self>| {
+            let glyph = match (multi, on) {
+                (true, true) => "☑",
+                (true, false) => "☐",
+                (false, true) => "●",
+                (false, false) => "○",
+            };
+            h_flex()
+                .id(SharedString::from(key))
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(p.surface))
+                .text_sm()
+                .text_color(if on { p.text } else { p.muted })
+                .child(div().w(px(16.)).text_color(if on { p.accent } else { p.muted }).child(glyph))
+                .child(div().flex_1().child(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    handler(this, cx);
+                    cx.notify();
+                }))
+        };
+
+        let mut body: Vec<AnyElement> = Vec::new();
+        for (ni, node) in form.nodes.iter().enumerate() {
+            let fid = id.to_owned();
+            match node {
+                FormNode::Heading(text) => body.push(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(text.clone()).into_any_element()),
+                FormNode::Text(text) => body.push(div().text_sm().text_color(p.muted).child(text.clone()).into_any_element()),
+                FormNode::Pre(text) => body.push(
+                    div().max_h(px(160.)).overflow_hidden().px_2().py_1().rounded_md().bg(p.surface).font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(p.muted).child(text.clone()).into_any_element(),
+                ),
+                FormNode::Field(field) => {
+                    let el = match field {
+                        FormField::Radio { choices, selected, other, .. } => v_flex()
+                            .children(choices.iter().enumerate().map(|(ci, c)| {
+                                let fid = fid.clone();
+                                row(format!("f{ni}-{ci}"), *selected == Some(ci), false, c.label.clone(), Box::new(move |this, _| this.form_act(&fid, ni, ci)), cx)
+                            }))
+                            .child(div().px_2().py_1().child(Input::new(other).small()))
+                            .into_any_element(),
+                        FormField::Checks { choices, selected, other, lone, .. } => v_flex()
+                            .children(choices.iter().enumerate().map(|(ci, c)| {
+                                let fid = fid.clone();
+                                row(format!("f{ni}-{ci}"), selected[ci], true, c.label.clone(), Box::new(move |this, _| this.form_act(&fid, ni, ci)), cx)
+                            }))
+                            .when(!*lone, |d| d.child(div().px_2().py_1().child(Input::new(other).small())))
+                            .into_any_element(),
+                        FormField::Select { choices, selected, .. } => v_flex()
+                            .children(choices.iter().enumerate().map(|(ci, c)| {
+                                let fid = fid.clone();
+                                row(format!("f{ni}-{ci}"), *selected == Some(ci), false, c.label.clone(), Box::new(move |this, _| this.form_act(&fid, ni, ci)), cx)
+                            }))
+                            .into_any_element(),
+                        FormField::Bool { text, value, .. } => v_flex()
+                            .gap_1()
+                            .child(div().text_sm().text_color(p.text).child(text.clone()))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child({
+                                        let fid = fid.clone();
+                                        let mut b = Button::new(SharedString::from(format!("f{ni}-yes"))).small().label("Yes");
+                                        b = if *value == Some(true) { b.primary() } else { b.outline() };
+                                        b.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.form_act(&fid, ni, 1);
+                                            cx.notify();
+                                        }))
+                                    })
+                                    .child({
+                                        let fid = fid.clone();
+                                        let mut b = Button::new(SharedString::from(format!("f{ni}-no"))).small().label("No");
+                                        b = if *value == Some(false) { b.primary() } else { b.outline() };
+                                        b.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.form_act(&fid, ni, 0);
+                                            cx.notify();
+                                        }))
+                                    }),
+                            )
+                            .into_any_element(),
+                        FormField::Text { label, entity, .. } => v_flex()
+                            .gap_1()
+                            .when(!label.is_empty(), |d| d.child(div().text_sm().text_color(p.muted).child(label.clone())))
+                            .child(match entity {
+                                TextEntity::Single(e) => Input::new(e).into_any_element(),
+                                TextEntity::Multi(e) => Textarea::new(e).into_any_element(),
+                            })
+                            .into_any_element(),
+                    };
+                    body.push(el);
+                }
+            }
+        }
+        let (a, b) = (id.to_owned(), id.to_owned());
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(p.accent)
+            .bg(p.surface_hi)
+            .child(
+                v_flex()
+                    .id(SharedString::from(format!("form-{id}")))
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .children(body),
+            )
+            .when_some(error.map(str::to_owned), |d, e| d.child(div().text_xs().text_color(p.danger).child(e)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("form-submit").small().primary().label("Submit").on_click(cx.listener(move |this, _, _, cx| {
+                        this.form_submit(&a, cx);
+                        cx.notify();
+                    })))
+                    .child(Button::new("form-cancel").small().outline().label("Cancel").on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_cancel(&b);
+                        cx.notify();
+                    }))),
+            )
+            .into_any_element()
+    }
+
+    fn model_chip(&self) -> String {
+        match self.state.as_ref().and_then(|s| s.model.as_ref()) {
+            Some(model) => model.name.clone(),
+            None if self.starting => "starting…".into(),
+            None => "model".into(),
+        }
+    }
+
+    fn composer(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let streaming = self.streaming;
+        let thinking = self
+            .state
+            .as_ref()
+            .and_then(|s| s.thinking_level)
+            .map(|l| format!("{l:?}").to_lowercase())
+            .unwrap_or_else(|| "thinking".into());
+        let ctx = self.state.as_ref().and_then(|s| s.context_usage.as_ref()).map(|c| format!("ctx {:.0}%", c.percent));
+        let queued = self.queue.0.len() + self.queue.1.len();
+        let draft = self.input.read(cx).value().to_string();
+        let slash: Vec<(String, String)> = if draft.starts_with('/') && !draft.contains(char::is_whitespace) {
+            let prefix = draft.trim_start_matches('/').to_lowercase();
+            self.commands
+                .iter()
+                .filter(|c| c.name.trim_start_matches('/').to_lowercase().starts_with(&prefix))
+                .take(8)
+                .map(|c| (c.name.trim_start_matches('/').to_owned(), c.description.clone().unwrap_or_default()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        v_flex()
+            .w_full()
+            .gap_2()
+            .children(self.dialogs.iter().map(|d| self.render_dialog(d, p, cx)))
+            .when(!slash.is_empty(), |d| {
+                d.child(
+                    v_flex().w_full().p_1().rounded_xl().border_1().border_color(p.border).bg(p.surface_hi).children(slash.into_iter().enumerate().map(|(i, (name, description))| {
+                        let insert = format!("/{name} ");
+                        h_flex()
+                            .id(SharedString::from(format!("slash-{i}")))
+                            .px_3()
+                            .py_1p5()
+                            .gap_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.surface))
+                            .text_sm()
+                            .child(div().text_color(p.accent).child(format!("/{name}")))
+                            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(description))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.input.update(cx, |input, cx| input.set_value(insert.clone(), window, cx));
+                                this.focus_input(window, cx);
+                            }))
+                    })),
+                )
+            })
+            .when(self.model_menu, |d| {
+                d.child(
+                    v_flex()
+                        .id("model-menu")
+                        .w_full()
+                        .max_h(px(260.))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.surface_hi)
+                        .children(self.models.iter().enumerate().map(|(i, row)| {
+                            let provider = row.provider.clone();
+                            let id = row.id.clone();
+                            let current = row.current == Some(true);
+                            h_flex()
+                                .id(SharedString::from(format!("model-{i}")))
+                                .px_3()
+                                .py_1p5()
+                                .gap_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.surface))
+                                .text_sm()
+                                .text_color(if current { p.accent } else { p.text })
+                                .child(div().flex_1().child(row.name.clone()))
+                                .child(div().text_xs().text_color(p.muted).child(row.provider.clone()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.model_menu = false;
+                                    let command = SetModelCommand { provider: provider.clone(), model_id: id.clone(), thinking_level: None, role: None };
+                                    this.call_bg(command, cx, |this, _, cx| this.refresh_state(cx));
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_3()
+                    .pt_2p5()
+                    .pb_2()
+                    .rounded_2xl()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .child(Textarea::new(&self.input).bordered(false))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                Button::new("model-chip")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(self.model_chip())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.model_menu = !this.model_menu;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(Button::new("think-chip").ghost().xsmall().label(thinking).on_click(cx.listener(|this, _, _, cx| {
+                                this.call_bg(CycleThinkingLevelCommand {}, cx, |this, _, cx| this.refresh_state(cx));
+                            })))
+                            .when_some(ctx, |d, ctx| d.child(div().text_xs().text_color(p.muted).child(ctx)))
+                            .when(queued > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{queued} queued"))))
+                            .child(div().flex_1())
+                            .child(if streaming {
+                                Button::new("stop").small().danger().label("Stop").on_click(cx.listener(|this, _, _, cx| this.abort(cx))).into_any_element()
+                            } else {
+                                Button::new("send")
+                                    .small()
+                                    .primary()
+                                    .label("Send")
+                                    .on_click(cx.listener(|this, _, window, cx| this.submit(StreamingBehavior::Steer, window, cx)))
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ChatView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *cx.global::<Palette>();
+        let content_width = cx.global::<Config>().content_width;
+        let mono = cx.theme().mono_font_family.clone();
+        let first = self.items.len().saturating_sub(self.shown);
+        let hidden = first;
+        let rows: Vec<AnyElement> = self.items[first..]
+            .iter()
+            .enumerate()
+            .map(|(i, item)| self.render_item(first + i, item, p, mono.clone(), cx))
+            .collect();
+        let empty = self.items.is_empty();
+
+        v_flex()
+            .size_full()
+            .child(self.header(p))
+            .child(
+                div()
+                    .id("transcript")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(content_width))
+                            .mx_auto()
+                            .px_6()
+                            .py_4()
+                            .gap_5()
+                            .when(hidden > 0 || self.history_truncated, |d| {
+                                d.child(
+                                    h_flex().w_full().justify_center().child(
+                                        Button::new("earlier")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(if hidden > 0 { format!("Show {} earlier messages", hidden) } else { "Older history not loaded".into() })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.shown += PAGE;
+                                                cx.notify();
+                                            })),
+                                    ),
+                                )
+                            })
+                            .when(empty, |d| {
+                                d.child(
+                                    v_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_2()
+                                        .pt(px(80.))
+                                        .font_family(mono.clone())
+                                        .text_color(p.accent)
+                                        .child(div().whitespace_nowrap().text_sm().child(WORDMARK.trim_matches('\n').to_string()))
+                                        .child(div().text_sm().text_color(p.muted).child("What are we building?")),
+                                )
+                            })
+                            .children(rows),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(v_flex().w_full().max_w(px(content_width)).mx_auto().px_6().pb_5().child(self.composer(p, cx))),
+            )
+    }
+}

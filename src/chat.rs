@@ -1,0 +1,711 @@
+//! One conversation: transcript, composer, approvals, and the omp process behind it.
+
+mod render;
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
+
+extern crate gpui_kit as gpui;
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    text::{TextView, TextViewState},
+    v_flex,
+};
+use gpui_kit::*;
+use omp_rpc::*;
+use serde_json::Value;
+
+use crate::{
+    agent::{self, AgentMsg},
+    model::{self, Block, Item, ToolBlock, cap, one_line, tool_from_call, tool_summary},
+    sessions::{self, SessionMeta},
+    theme::Palette,
+};
+
+pub enum ChatEvent {
+    /// The session file or title changed; the sidebar should rescan.
+    SessionChanged,
+}
+
+impl EventEmitter<ChatEvent> for ChatView {}
+
+enum VBlock {
+    Text { state: Entity<TextViewState>, text: String },
+    Thinking(String),
+    Tool(ToolBlock),
+}
+
+enum VItem {
+    User { text: String, images: usize, pending: bool },
+    Assistant { blocks: Vec<VBlock> },
+    Notice { text: String, error: bool },
+}
+
+enum Dialog {
+    Select { id: String, title: String, options: Vec<String>, details: Vec<String> },
+    Confirm { id: String, title: String, message: String },
+    Input { id: String, title: String, input: Entity<InputState> },
+    Form { id: String, form: crate::form::Form, error: Option<String> },
+}
+
+impl Dialog {
+    fn id(&self) -> &str {
+        match self {
+            Dialog::Select { id, .. } | Dialog::Confirm { id, .. } | Dialog::Input { id, .. } | Dialog::Form { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    Thinking,
+    Tool,
+}
+
+const PAGE: usize = 60;
+
+pub struct ChatView {
+    pub cwd: PathBuf,
+    pub session_path: Option<PathBuf>,
+    pub title: String,
+    items: Vec<VItem>,
+    history_truncated: bool,
+    shown: usize,
+    input: Entity<TextareaState>,
+    client: Option<Arc<Client>>,
+    starting: bool,
+    queued: Vec<(String, Option<StreamingBehavior>)>,
+    pub streaming: bool,
+    named: bool,
+    /// True until the first prompt of a chat created in this app has been sent.
+    is_new: bool,
+    state: Option<SessionState>,
+    dialogs: Vec<Dialog>,
+    expanded: HashSet<String>,
+    scroll: ScrollHandle,
+    commands: Vec<AvailableSlashCommand>,
+    models: Vec<ModelPickerRow>,
+    model_menu: bool,
+    queue: (Vec<String>, Vec<String>),
+    live: Option<usize>,
+    live_map: HashMap<i64, usize>,
+    tx: smol::channel::Sender<AgentMsg>,
+    ui_tx: smol::channel::Sender<crate::ui_tools::UiRequest>,
+    _pump: Task<()>,
+    _sub: Subscription,
+}
+
+impl ChatView {
+    /// `meta` is `Some` for an existing session on disk, `None` for a fresh chat in `cwd`.
+    pub fn new(
+        cwd: PathBuf,
+        meta: Option<SessionMeta>,
+        ui_tx: smol::channel::Sender<crate::ui_tools::UiRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 10)
+                .placeholder("Message omp…  (Enter to send, Shift+Enter for newline)")
+                .submit_on_enter(true)
+        });
+        let _sub = cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { secondary, shift } if !*shift => {
+                let behavior = if *secondary { StreamingBehavior::FollowUp } else { StreamingBehavior::Steer };
+                this.submit(behavior, window, cx);
+            }
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+
+        let (tx, rx) = smol::channel::unbounded();
+        let pump = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(msg) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.on_agent(msg, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut this = Self {
+            cwd,
+            session_path: None,
+            title: "New chat".into(),
+            items: Vec::new(),
+            history_truncated: false,
+            shown: PAGE,
+            input,
+            client: None,
+            starting: false,
+            queued: Vec::new(),
+            streaming: false,
+            named: false,
+            is_new: meta.is_none(),
+            state: None,
+            dialogs: Vec::new(),
+            expanded: HashSet::new(),
+            scroll: ScrollHandle::new(),
+            commands: Vec::new(),
+            models: Vec::new(),
+            model_menu: false,
+            queue: (Vec::new(), Vec::new()),
+            live: None,
+            live_map: HashMap::new(),
+            tx,
+            ui_tx,
+            _pump: pump,
+            _sub,
+        };
+        match meta {
+            Some(meta) => {
+                this.title = meta.title.clone();
+                this.session_path = Some(meta.path.clone());
+                this.named = true;
+                let history = sessions::load_history(&meta.path);
+                this.history_truncated = history.truncated;
+                for item in history.items {
+                    let view = this.to_view(item, cx);
+                    this.items.push(view);
+                }
+                this.scroll.scroll_to_bottom();
+            }
+            None => this.start(cx),
+        }
+        this
+    }
+
+    pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    // ---- process lifecycle -------------------------------------------------
+
+    fn start(&mut self, _cx: &mut Context<Self>) {
+        if self.client.is_some() || self.starting {
+            return;
+        }
+        self.starting = true;
+        agent::start(self.cwd.clone(), self.session_path.clone(), crate::ui_tools::tools(self.ui_tx.clone()), self.tx.clone());
+    }
+
+    fn on_agent(&mut self, msg: AgentMsg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            AgentMsg::Started(client) => {
+                self.starting = false;
+                self.client = Some(client.clone());
+                self.refresh_state(cx);
+                self.load_models(cx);
+                for (text, behavior) in std::mem::take(&mut self.queued) {
+                    self.send_prompt(text, behavior, cx);
+                }
+            }
+            AgentMsg::Failed(error) => {
+                self.starting = false;
+                self.queued.clear();
+                self.push_notice(format!("Could not start omp: {error}"), true, cx);
+            }
+            AgentMsg::Closed => {
+                self.client = None;
+                self.streaming = false;
+                self.starting = false;
+                self.push_notice("The omp process exited.".into(), true, cx);
+            }
+            AgentMsg::Event(Event::Notification(n)) => self.on_notification(n, window, cx),
+            AgentMsg::Event(_) => {}
+        }
+        cx.notify();
+    }
+
+    fn refresh_state(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.call(&GetStateCommand {}) }).await;
+            if let Ok(state) = result {
+                let _ = this.update(cx, |this, cx| {
+                    let first = this.session_path.is_none();
+                    if let Some(file) = &state.session_file {
+                        this.session_path = Some(PathBuf::from(file));
+                    }
+                    if let Some(name) = &state.session_name {
+                        this.title = name.clone();
+                    }
+                    this.state = Some(state);
+                    if first && this.session_path.is_some() {
+                        cx.emit(ChatEvent::SessionChanged);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.call(&GetModelPickerCommand { query: None, limit: Some(60) }) })
+                .await;
+            if let Ok(picker) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.models = picker.rows;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn call_bg<C>(&self, command: C, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Result<C::Output, Error>, &mut Context<Self>) + 'static)
+    where
+        C: Command + Send + 'static,
+        C::Output: Send + 'static,
+    {
+        let Some(client) = self.client.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.call(&command) }).await;
+            let _ = this.update(cx, |this, cx| then(this, result, cx));
+        })
+        .detach();
+    }
+
+    // ---- sending -----------------------------------------------------------
+
+    fn submit(&mut self, behavior: StreamingBehavior, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.send_text(text, behavior, cx);
+    }
+
+    pub fn send_text(&mut self, text: String, behavior: StreamingBehavior, cx: &mut Context<Self>) {
+        let behavior = self.streaming.then_some(behavior);
+        self.items.push(VItem::User { text: text.clone(), images: 0, pending: true });
+        self.scroll.scroll_to_bottom();
+        if !self.named {
+            self.named = true;
+            self.title = one_line(&text, 60);
+        }
+        if self.client.is_some() {
+            self.send_prompt(text, behavior, cx);
+        } else {
+            self.queued.push((text, behavior));
+            self.start(cx);
+        }
+        cx.notify();
+    }
+
+    fn send_prompt(&mut self, text: String, behavior: Option<StreamingBehavior>, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.is_new) {
+            let name = one_line(&text, 60);
+            self.call_bg(SetSessionNameCommand { name }, cx, |this, _, cx| {
+                cx.emit(ChatEvent::SessionChanged);
+                this.refresh_state(cx);
+            });
+        }
+        self.streaming = true;
+        self.call_bg(PromptCommand { message: text, images: None, streaming_behavior: behavior }, cx, |this, result, cx| {
+            if let Err(error) = result {
+                this.streaming = false;
+                this.push_notice(format!("Prompt failed: {error}"), true, cx);
+            }
+        });
+    }
+
+    fn abort(&mut self, cx: &mut Context<Self>) {
+        self.call_bg(AbortCommand {}, cx, |_, _, _| {});
+    }
+
+    // ---- inbound events ----------------------------------------------------
+
+    fn on_notification(&mut self, n: RpcNotification, window: &mut Window, cx: &mut Context<Self>) {
+        match n {
+            RpcNotification::RpcAgentEvent(event) => self.on_agent_event(event, cx),
+            RpcNotification::PromptResult(result) => {
+                self.streaming = false;
+                if let Some(error) = result.error {
+                    self.push_notice(error.message, true, cx);
+                }
+                self.refresh_state(cx);
+            }
+            RpcNotification::SessionSettled(_) => self.refresh_state(cx),
+            RpcNotification::ExtensionUiRequest(request) => self.on_ui_request(request, window, cx),
+            RpcNotification::AvailableCommandsUpdate(update) => self.commands = update.commands,
+            RpcNotification::SessionInfoUpdate(info) => {
+                if let Some(title) = info.title.filter(|t| !t.is_empty()) {
+                    self.title = title;
+                    cx.emit(ChatEvent::SessionChanged);
+                }
+            }
+            RpcNotification::CommandOutput(out) => self.push_notice(out.text, false, cx),
+            RpcNotification::ConfigUpdate(_) => self.refresh_state(cx),
+            _ => {}
+        }
+    }
+
+    fn on_agent_event(&mut self, event: RpcAgentEvent, cx: &mut Context<Self>) {
+        match event {
+            RpcAgentEvent::AgentStart(_) => self.streaming = true,
+            RpcAgentEvent::AgentEnd(end) => {
+                if end.is_terminal == Some(true) {
+                    self.streaming = false;
+                }
+            }
+            RpcAgentEvent::MessageStart(e) => {
+                if matches!(e.message, AgentMessage::Assistant(_)) {
+                    self.live = Some(self.items.len());
+                    self.live_map.clear();
+                    self.items.push(VItem::Assistant { blocks: Vec::new() });
+                }
+            }
+            RpcAgentEvent::MessageUpdate(e) => self.on_assistant_event(e.assistant_message_event, cx),
+            RpcAgentEvent::MessageEnd(e) => {
+                let value = serde_json::to_value(&e.message).unwrap_or(Value::Null);
+                match e.message {
+                    AgentMessage::Assistant(_) => self.finish_assistant(&value, cx),
+                    AgentMessage::ToolResult(_) => {
+                        if let model::Parsed::ToolResult { id, text, is_error } = model::parse_message(&value) {
+                            self.attach_result(&id, Some(text), is_error);
+                        }
+                    }
+                    AgentMessage::User(_) => {
+                        if let model::Parsed::Item(Item::User { text, images }) = model::parse_message(&value) {
+                            let mut echoed = false;
+                            for item in self.items.iter_mut().rev() {
+                                if let VItem::User { text: t, pending, .. } = item {
+                                    if *pending && *t == text {
+                                        *pending = false;
+                                        echoed = true;
+                                    }
+                                    break;
+                                }
+                            }
+                            if !echoed {
+                                self.items.push(VItem::User { text, images, pending: false });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            RpcAgentEvent::ToolExecutionStart(e) => {
+                if let Some(tool) = self.find_tool(&e.tool_call_id) {
+                    tool.running = true;
+                    if tool.args.is_null() {
+                        tool.args = e.args.unwrap_or(Value::Null);
+                    }
+                    if tool.intent.is_none() {
+                        tool.intent = e.intent;
+                    }
+                }
+            }
+            RpcAgentEvent::ToolExecutionEnd(e) => {
+                let text = e.result.as_ref().map(result_text);
+                if let Some(tool) = self.find_tool(&e.tool_call_id) {
+                    tool.running = false;
+                    tool.is_error = e.is_error.unwrap_or(false);
+                    if tool.result.is_none() {
+                        tool.result = text;
+                    }
+                }
+            }
+            RpcAgentEvent::QueueUpdate(q) => self.queue = (q.steering, q.follow_up),
+            RpcAgentEvent::Notice(n) => {
+                let error = matches!(n.level, NotifyType::Error);
+                self.push_notice(n.message, error, cx);
+            }
+            RpcAgentEvent::AutoRetryStart(r) => {
+                self.push_notice(format!("Retrying ({}/{}): {}", r.attempt, r.max_attempts, one_line(&r.error_message, 140)), false, cx)
+            }
+            RpcAgentEvent::AutoCompactionStart(_) => self.push_notice("Compacting context…".into(), false, cx),
+            _ => {}
+        }
+        if self.streaming {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    fn on_assistant_event(&mut self, event: AssistantMessageEvent, cx: &mut Context<Self>) {
+        match event {
+            AssistantMessageEvent::TextStart(e) => {
+                self.ensure_block(e.content_index.unwrap_or(0), Kind::Text, cx);
+            }
+            AssistantMessageEvent::TextDelta(e) => {
+                let delta = e.delta.unwrap_or_default();
+                if let Some((item, block)) = self.ensure_block(e.content_index.unwrap_or(0), Kind::Text, cx) {
+                    if let Some(VItem::Assistant { blocks }) = self.items.get_mut(item) {
+                        if let Some(VBlock::Text { state, text }) = blocks.get_mut(block) {
+                            text.push_str(&delta);
+                            state.update(cx, |s, cx| s.push_str(&delta, cx));
+                        }
+                    }
+                }
+            }
+            AssistantMessageEvent::ThinkingStart(e) => {
+                self.ensure_block(e.content_index.unwrap_or(0), Kind::Thinking, cx);
+            }
+            AssistantMessageEvent::ThinkingDelta(e) => {
+                let delta = e.delta.unwrap_or_default();
+                if let Some((item, block)) = self.ensure_block(e.content_index.unwrap_or(0), Kind::Thinking, cx) {
+                    if let Some(VItem::Assistant { blocks }) = self.items.get_mut(item) {
+                        if let Some(VBlock::Thinking(text)) = blocks.get_mut(block) {
+                            text.push_str(&delta);
+                        }
+                    }
+                }
+            }
+            AssistantMessageEvent::ToolcallStart(e) => {
+                self.ensure_block(e.content_index.unwrap_or(0), Kind::Tool, cx);
+            }
+            AssistantMessageEvent::ToolcallEnd(e) => {
+                let call = e.tool_call.and_then(|c| serde_json::to_value(&c).ok()).map(|v| tool_from_call(&v));
+                if let (Some(call), Some((item, block))) = (call, self.ensure_block(e.content_index.unwrap_or(0), Kind::Tool, cx)) {
+                    if let Some(VItem::Assistant { blocks }) = self.items.get_mut(item) {
+                        if let Some(VBlock::Tool(slot)) = blocks.get_mut(block) {
+                            *slot = ToolBlock { running: true, ..call };
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Finds or creates the block for a stream `contentIndex` in the live assistant item.
+    fn ensure_block(&mut self, content_index: i64, kind: Kind, cx: &mut Context<Self>) -> Option<(usize, usize)> {
+        let item = match self.live {
+            Some(i) => i,
+            None => {
+                self.live = Some(self.items.len());
+                self.live_map.clear();
+                self.items.push(VItem::Assistant { blocks: Vec::new() });
+                self.items.len() - 1
+            }
+        };
+        if let Some(&block) = self.live_map.get(&content_index) {
+            return Some((item, block));
+        }
+        let new_block = match kind {
+            Kind::Text => VBlock::Text { state: cx.new(|cx| TextViewState::markdown("", cx)), text: String::new() },
+            Kind::Thinking => VBlock::Thinking(String::new()),
+            Kind::Tool => VBlock::Tool(ToolBlock {
+                id: String::new(),
+                name: "…".into(),
+                intent: None,
+                args: Value::Null,
+                result: None,
+                is_error: false,
+                running: true,
+            }),
+        };
+        let VItem::Assistant { blocks } = self.items.get_mut(item)? else { return None };
+        blocks.push(new_block);
+        let idx = blocks.len() - 1;
+        self.live_map.insert(content_index, idx);
+        Some((item, idx))
+    }
+
+    /// Replace streamed blocks with the authoritative final message, keeping tool state.
+    fn finish_assistant(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let Some(item_idx) = self.live.take() else { return };
+        self.live_map.clear();
+        let model::Parsed::Item(Item::Assistant { blocks: finals, .. }) = model::parse_message(value) else { return };
+        let mut old: Vec<VBlock> = match self.items.get_mut(item_idx) {
+            Some(VItem::Assistant { blocks }) => std::mem::take(blocks),
+            _ => return,
+        };
+        let mut merged = Vec::with_capacity(finals.len());
+        for (i, block) in finals.into_iter().enumerate() {
+            let prior = (i < old.len()).then(|| std::mem::replace(&mut old[i], VBlock::Thinking(String::new())));
+            merged.push(match (block, prior) {
+                (Block::Text(t), Some(VBlock::Text { state, text })) => {
+                    if text != t {
+                        state.update(cx, |s, cx| s.set_text(&t, cx));
+                    }
+                    VBlock::Text { state, text: t }
+                }
+                (Block::Text(t), _) => {
+                    let state = cx.new(|cx| TextViewState::markdown(&t, cx));
+                    VBlock::Text { state, text: t }
+                }
+                (Block::Thinking(t), _) => VBlock::Thinking(t),
+                (Block::Tool(tool), Some(VBlock::Tool(prev))) if prev.id == tool.id => {
+                    ToolBlock { result: prev.result, is_error: prev.is_error, running: prev.running, ..tool }.into_vblock()
+                }
+                (Block::Tool(tool), _) => ToolBlock { running: true, ..tool }.into_vblock(),
+            });
+        }
+        if let Some(VItem::Assistant { blocks }) = self.items.get_mut(item_idx) {
+            *blocks = merged;
+        }
+    }
+
+    fn find_tool(&mut self, id: &str) -> Option<&mut ToolBlock> {
+        for item in self.items.iter_mut().rev() {
+            if let VItem::Assistant { blocks } = item {
+                for block in blocks.iter_mut() {
+                    if let VBlock::Tool(tool) = block {
+                        if tool.id == id {
+                            return Some(tool);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn attach_result(&mut self, id: &str, text: Option<String>, is_error: bool) {
+        if let Some(tool) = self.find_tool(id) {
+            tool.result = text;
+            tool.is_error = is_error;
+            tool.running = false;
+        }
+    }
+
+    fn push_notice(&mut self, text: String, error: bool, _cx: &mut Context<Self>) {
+        self.items.push(VItem::Notice { text, error });
+    }
+
+    fn to_view(&self, item: Item, cx: &mut Context<Self>) -> VItem {
+        match item {
+            Item::User { text, images } => VItem::User { text, images, pending: false },
+            Item::Notice { text, error } => VItem::Notice { text, error },
+            Item::Assistant { blocks, .. } => VItem::Assistant {
+                blocks: blocks
+                    .into_iter()
+                    .map(|b| match b {
+                        Block::Text(t) => {
+                            let state = cx.new(|cx| TextViewState::markdown(&t, cx));
+                            VBlock::Text { state, text: t }
+                        }
+                        Block::Thinking(t) => VBlock::Thinking(t),
+                        Block::Tool(t) => VBlock::Tool(t),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    // ---- dialogs -----------------------------------------------------------
+
+    fn on_ui_request(&mut self, request: ExtensionUiRequest, window: &mut Window, cx: &mut Context<Self>) {
+        // Dialog inputs need a window; they are created lazily by the render pass
+        // for text-entry kinds, so here only plain data is stored.
+        match request {
+            ExtensionUiRequest::Select(r) => self.dialogs.push(Dialog::Select {
+                id: r.id,
+                title: r.title,
+                details: r
+                    .option_details
+                    .map(|d| d.into_iter().map(|x| x.description.unwrap_or_default()).collect())
+                    .unwrap_or_default(),
+                options: r.options,
+            }),
+            ExtensionUiRequest::Confirm(r) => self.dialogs.push(Dialog::Confirm { id: r.id, title: r.title, message: r.message }),
+            ExtensionUiRequest::Input(r) => {
+                let masked = r.secret.unwrap_or(false);
+                let placeholder = r.placeholder.unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).masked(masked).placeholder(placeholder));
+                self.dialogs.push(Dialog::Input { id: r.id, title: r.title, input });
+            }
+            ExtensionUiRequest::Editor(r) => {
+                let prefill = r.prefill.unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(prefill));
+                self.dialogs.push(Dialog::Input { id: r.id, title: r.title, input });
+            }
+            ExtensionUiRequest::Form(r) => {
+                let form = crate::form::parse(&r.html, &mut crate::form::Builders { window, cx: &mut *cx });
+                self.dialogs.push(Dialog::Form { id: r.id, form, error: None });
+            }
+            ExtensionUiRequest::Cancel(c) => {
+                self.dialogs.retain(|d| d.id() != c.target_id);
+            }
+            ExtensionUiRequest::Notify(n) => self.push_notice(n.message, false, cx),
+            _ => {}
+        }
+    }
+
+    fn reply(&mut self, response: ExtensionUiResponse) {
+        if let Some(client) = &self.client {
+            let _ = client.send(&RpcInbound::ExtensionUiResponse(response));
+        }
+    }
+
+    fn answer_value(&mut self, id: &str, value: String) {
+        self.dialogs.retain(|d| d.id() != id);
+        self.reply(ExtensionUiResponse::ValueUiResponse(ValueUiResponse { id: id.to_owned(), value }));
+    }
+
+    fn answer_confirm(&mut self, id: &str, confirmed: bool) {
+        self.dialogs.retain(|d| d.id() != id);
+        self.reply(ExtensionUiResponse::ConfirmUiResponse(ConfirmUiResponse { id: id.to_owned(), confirmed }));
+    }
+
+    fn answer_cancel(&mut self, id: &str) {
+        self.dialogs.retain(|d| d.id() != id);
+        self.reply(ExtensionUiResponse::CancelUiResponse(CancelUiResponse { id: id.to_owned(), cancelled: LitTrue, timed_out: None }));
+    }
+
+    fn form_act(&mut self, id: &str, node: usize, choice: usize) {
+        if let Some(Dialog::Form { form, error, .. }) = self.dialogs.iter_mut().find(|d| d.id() == id) {
+            form.act(node, choice);
+            *error = None;
+        }
+    }
+
+    fn form_submit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let outcome = match self.dialogs.iter().find(|d| d.id() == id) {
+            Some(Dialog::Form { form, .. }) => form.collect(cx),
+            _ => return,
+        };
+        match outcome {
+            Ok(data) => {
+                self.dialogs.retain(|d| d.id() != id);
+                self.reply(ExtensionUiResponse::DataUiResponse(DataUiResponse { id: id.to_owned(), data }));
+            }
+            Err(message) => {
+                if let Some(Dialog::Form { error, .. }) = self.dialogs.iter_mut().find(|d| d.id() == id) {
+                    *error = Some(message);
+                }
+            }
+        }
+    }
+}
+
+trait IntoVBlock {
+    fn into_vblock(self) -> VBlock;
+}
+
+impl IntoVBlock for ToolBlock {
+    fn into_vblock(self) -> VBlock {
+        VBlock::Tool(self)
+    }
+}
+
+fn result_text(result: &Value) -> String {
+    if let Some(parts) = result.get("content").and_then(Value::as_array) {
+        let text: Vec<&str> = parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect();
+        if !text.is_empty() {
+            return cap(&text.join("\n"));
+        }
+    }
+    match result {
+        Value::String(s) => cap(s),
+        Value::Null => String::new(),
+        other => cap(&serde_json::to_string_pretty(other).unwrap_or_default()),
+    }
+}

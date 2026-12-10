@@ -1,0 +1,250 @@
+//! Reads omp's own session store (`~/.omp/agent/sessions/<cwd>/*.jsonl`).
+//! The files are append-only and can reach hundreds of MB, so listing reads only
+//! the head of each file and history loading reads only the tail.
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use serde_json::Value;
+
+use crate::model::{Item, Parsed, one_line, parse_message, push_parsed};
+
+#[derive(Debug, Clone)]
+pub struct SessionMeta {
+    pub path: PathBuf,
+    pub id: String,
+    pub cwd: String,
+    pub title: String,
+    pub updated: SystemTime,
+}
+
+pub fn sessions_root() -> PathBuf {
+    std::env::var_os("OMP_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".omp/agent"))
+        .join("sessions")
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// Every session on disk, newest first.
+pub fn scan() -> Vec<SessionMeta> {
+    let mut out = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(sessions_root()) else { return out };
+    for dir in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|e| e == "jsonl") {
+                if let Some(meta) = read_head(&path) {
+                    out.push(meta);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.updated.cmp(&a.updated));
+    out
+}
+
+pub fn read_head(path: &Path) -> Option<SessionMeta> {
+    let file = File::open(path).ok()?;
+    let updated = file.metadata().ok()?.modified().ok()?;
+    let reader = BufReader::new(file);
+    let mut id = String::new();
+    let mut cwd = String::new();
+    let mut title = String::new();
+    let mut first_user = String::new();
+    for line in reader.lines().take(40) {
+        let Ok(line) = line else { break };
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
+        match entry.get("type").and_then(Value::as_str) {
+            Some("session") => {
+                id = entry.get("id").and_then(Value::as_str).unwrap_or("").into();
+                cwd = entry.get("cwd").and_then(Value::as_str).unwrap_or("").into();
+                if let Some(t) = entry.get("title").and_then(Value::as_str) {
+                    title = t.into();
+                }
+            }
+            Some("title") | Some("title_change") => {
+                if let Some(t) = entry.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                    title = t.into();
+                }
+            }
+            Some("message") => {
+                if first_user.is_empty() {
+                    if let Some(msg) = entry.get("message") {
+                        if let Parsed::Item(Item::User { text, .. }) = parse_message(msg) {
+                            first_user = text;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !title.is_empty() && !id.is_empty() {
+            break;
+        }
+        if !first_user.is_empty() && !id.is_empty() {
+            break;
+        }
+    }
+    if id.is_empty() {
+        return None;
+    }
+    if title.is_empty() {
+        title = if first_user.is_empty() { "Untitled".into() } else { one_line(&first_user, 60) };
+    }
+    Some(SessionMeta { path: path.to_owned(), id, cwd, title, updated })
+}
+
+fn tail_lines(path: &Path, window: u64) -> Option<(Vec<String>, bool)> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(window);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let truncated = start > 0;
+    if truncated && !lines.is_empty() {
+        lines.remove(0); // first line is cut mid-way
+    }
+    Some((lines, truncated))
+}
+
+pub struct History {
+    pub items: Vec<Item>,
+    /// True when the file was longer than the window that was read.
+    pub truncated: bool,
+}
+
+/// Active-branch transcript from the tail of the session file.
+pub fn load_history(path: &Path) -> History {
+    let Some((lines, truncated)) = tail_lines(path, 6 * 1024 * 1024) else {
+        return History { items: Vec::new(), truncated: false };
+    };
+    let mut entries: Vec<Value> = Vec::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    for line in &lines {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
+        by_id.insert(id.to_owned(), entries.len());
+        entries.push(entry);
+    }
+    // Walk from the last entry up its parent chain; reverse to chronological order.
+    let mut chain = Vec::new();
+    let mut cursor = entries.len().checked_sub(1);
+    while let Some(i) = cursor {
+        chain.push(i);
+        cursor = entries[i]
+            .get("parentId")
+            .and_then(Value::as_str)
+            .and_then(|pid| by_id.get(pid).copied());
+    }
+    chain.reverse();
+    let mut items = Vec::new();
+    for i in chain {
+        let entry = &entries[i];
+        match entry.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                if let Some(msg) = entry.get("message") {
+                    push_parsed(&mut items, parse_message(msg));
+                }
+            }
+            Some("compaction") => items.push(Item::Notice {
+                text: "Earlier context was compacted".into(),
+                error: false,
+            }),
+            _ => {}
+        }
+    }
+    History { items, truncated }
+}
+
+pub fn relative_time(t: SystemTime) -> String {
+    let secs = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
+    match secs {
+        0..=59 => "now".into(),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86399 => format!("{}h", secs / 3600),
+        86400..=2591999 => format!("{}d", secs / 86400),
+        _ => format!("{}mo", secs / 2592000),
+    }
+}
+
+/// `/home/alyx/omp-world` -> `omp-world`; the home directory itself -> `~`.
+pub fn project_label(cwd: &str) -> String {
+    let home = home();
+    let path = Path::new(cwd);
+    if path == home {
+        return "~".into();
+    }
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| cwd.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Block;
+
+    fn write_session(lines: &[&str]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("omp-ui-test-{}-{}.jsonl", std::process::id(), lines.len()));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
+    #[test]
+    fn history_follows_active_branch_and_attaches_tool_results() {
+        let path = write_session(&[
+            r#"{"type":"session","id":"s1","cwd":"/work","title":"T"}"#,
+            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"list files"}]}}"#,
+            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"ls"}}]}}"#,
+            r#"{"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false}}"#,
+            r#"{"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":[{"type":"text","text":"abandoned branch"}]}}"#,
+            r#"{"type":"message","id":"e","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"taken branch"}]}}"#,
+        ]);
+        let history = load_history(&path);
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(history.items.len(), 2, "user + the assistant on the branch that holds the last entry");
+        match &history.items[1] {
+            Item::Assistant { blocks, .. } => assert!(matches!(&blocks[0], Block::Text(t) if t == "taken branch")),
+            other => panic!("expected assistant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_result_is_attached_to_its_call() {
+        let path = write_session(&[
+            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"go"}}"#,
+            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"ls"}}]}}"#,
+            r#"{"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":true}}"#,
+        ]);
+        let history = load_history(&path);
+        std::fs::remove_file(&path).ok();
+        let Item::Assistant { blocks, .. } = &history.items[1] else { panic!("no assistant item") };
+        let Block::Tool(tool) = &blocks[0] else { panic!("no tool block") };
+        assert_eq!(tool.result.as_deref(), Some("a.txt"));
+        assert!(tool.is_error);
+        assert!(!tool.running);
+    }
+
+    #[test]
+    fn listing_uses_header_title_without_reading_whole_file() {
+        let path = write_session(&[
+            r#"{"type":"session","id":"s9","cwd":"/work/proj","title":"Fix the thing"}"#,
+            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"hello"}}"#,
+        ]);
+        let meta = read_head(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!((meta.id.as_str(), meta.cwd.as_str(), meta.title.as_str()), ("s9", "/work/proj", "Fix the thing"));
+    }
+}

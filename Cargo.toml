@@ -1,0 +1,27 @@
+[package]
+name = "omp-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui-kit = { version = "0.13", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+omp-rpc = { path = "vendor/omp-rpc" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+smol = "2"
+scraper = "0.29.0"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Vendored copies of the Linux platform and wgpu renderer with `Window::render_to_image`
+# implemented for real windows (upstream only supports it on the test platform).
+[patch.crates-io]
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }

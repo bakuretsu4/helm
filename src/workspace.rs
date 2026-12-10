@@ -1,0 +1,373 @@
+//! Window root: session sidebar, active conversation, and the backdrop layer.
+
+use std::{collections::HashSet, path::PathBuf};
+
+extern crate gpui_kit as gpui;
+use gpui_kit::component::{
+    Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::{
+    backdrop::BackdropView,
+    chat::{ChatEvent, ChatView},
+    config::{BUILTIN_ASCII, Backdrop, Config},
+    sessions::{self, SessionMeta},
+    theme::{self, Palette},
+    ui_tools::{Op, Reply, UiRequest},
+};
+
+actions!(omp_ui, [CycleBackdrop, NewChat]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-b", CycleBackdrop, None),
+        KeyBinding::new("ctrl-n", NewChat, None),
+    ]);
+}
+
+const GROUP_LIMIT: usize = 8;
+
+pub struct Workspace {
+    config: Config,
+    sessions: Vec<SessionMeta>,
+    chats: Vec<Entity<ChatView>>,
+    active: usize,
+    filter: Entity<InputState>,
+    backdrop: Entity<BackdropView>,
+    backdrop_ix: usize,
+    expanded_groups: HashSet<String>,
+    launch_cwd: PathBuf,
+    ui_tx: smol::channel::Sender<UiRequest>,
+    _ui_pump: Task<()>,
+    _subs: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(config: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
+        let sub = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let backdrop = cx.new(|cx| BackdropView::new(&config, cx));
+
+        let launch_cwd = std::env::current_dir()
+            .ok()
+            .filter(|p| p.as_path() != std::path::Path::new("/"))
+            .unwrap_or_else(sessions::home);
+
+        let (ui_tx, ui_rx) = smol::channel::unbounded::<UiRequest>();
+        let ui_pump = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(request) = ui_rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.serve(request, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut this = Self {
+            config,
+            sessions: Vec::new(),
+            chats: Vec::new(),
+            active: 0,
+            filter,
+            backdrop,
+            backdrop_ix: 0,
+            expanded_groups: HashSet::new(),
+            launch_cwd: launch_cwd.clone(),
+            ui_tx,
+            _ui_pump: ui_pump,
+            _subs: vec![sub],
+        };
+        this.new_chat(launch_cwd, window, cx);
+        this.rescan(cx);
+        // Dev hooks for scripted runs: open a session file, then send a prompt.
+        if let Some(meta) = std::env::var_os("OMP_UI_OPEN").and_then(|p| sessions::read_head(std::path::Path::new(&p))) {
+            this.open_session(meta, window, cx);
+        }
+        if let Ok(prompt) = std::env::var("OMP_UI_PROMPT") {
+            let chat = this.chats[this.active].clone();
+            chat.update(cx, |chat, cx| chat.send_text(prompt, omp_rpc::StreamingBehavior::Steer, cx));
+        }
+        this
+    }
+
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async { sessions::scan() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.sessions = found;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn adopt(&mut self, chat: Entity<ChatView>, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.subscribe(&chat, |this, _, event: &ChatEvent, cx| match event {
+            ChatEvent::SessionChanged => this.rescan(cx),
+        });
+        self._subs.push(sub);
+        self.chats.push(chat);
+        self.active = self.chats.len() - 1;
+        let chat = self.chats[self.active].clone();
+        chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+        cx.notify();
+    }
+
+    fn new_chat(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let ui_tx = self.ui_tx.clone();
+        let chat = cx.new(|cx| ChatView::new(cwd, None, ui_tx, window, cx));
+        self.adopt(chat, window, cx);
+    }
+
+    fn open_session(&mut self, meta: SessionMeta, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.chats.iter().position(|c| c.read(cx).session_path.as_ref() == Some(&meta.path)) {
+            self.active = ix;
+            let chat = self.chats[ix].clone();
+            chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+            cx.notify();
+            return;
+        }
+        let cwd = PathBuf::from(&meta.cwd);
+        let ui_tx = self.ui_tx.clone();
+        let chat = cx.new(|cx| ChatView::new(cwd, Some(meta), ui_tx, window, cx));
+        self.adopt(chat, window, cx);
+    }
+
+    fn cycle_backdrop(&mut self, cx: &mut Context<Self>) {
+        let ascii = |name: &str| Backdrop::Ascii { source: name.into(), opacity: 0.2, color: None, fps: 12.0, cell_px: 14.0 };
+        let presets = [self.config.backdrop.clone(), ascii("rain"), ascii("waves"), ascii("stars"), ascii("plasma"), Backdrop::None];
+        self.backdrop_ix = (self.backdrop_ix + 1) % presets.len();
+        let next = presets[self.backdrop_ix].clone();
+        self.backdrop.update(cx, |b, cx| b.preview(next, cx));
+    }
+
+    fn apply(&mut self, config: Config, cx: &mut Context<Self>) {
+        cx.set_global(config.clone());
+        theme::install(&config, cx);
+        self.backdrop.update(cx, |b, cx| b.apply(&config, cx));
+        self.backdrop_ix = 0;
+        self.config = config;
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn describe(&self) -> String {
+        let settings = serde_json::to_value(&self.config).unwrap_or_default();
+        serde_json::to_string_pretty(&serde_json::json!({
+            "settings": settings,
+            "builtin_ascii_backdrops": BUILTIN_ASCII,
+            "art_dir": Config::art_dir(),
+            "config_file": Config::path(),
+        }))
+        .unwrap_or_default()
+    }
+
+    /// Handles a `ui_*` tool call from the agent.
+    fn serve(&mut self, request: UiRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = request.reply;
+        let outcome: Result<String, String> = match request.op {
+            Op::Screenshot => {
+                // The scene being captured is the last one drawn, so let a few frames
+                // pass so that changes just applied are in it.
+                window.refresh();
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, _| {
+                            let _ = reply.send(capture(window));
+                        });
+                    });
+                });
+                return;
+            }
+            Op::Get => Ok(self.describe()),
+            Op::Reset => {
+                let defaults = Config::default();
+                // The new look is live even if saving fails.
+                let saved = defaults.save();
+                self.apply(defaults, cx);
+                saved.map(|_| format!("Reset to defaults.\n{}", self.describe())).map_err(|e| format!("reset applied but not saved: {e}"))
+            }
+            Op::Set(patch) => match self.config.patched(patch) {
+                Ok(next) => {
+                    let saved = next.save();
+                    self.apply(next, cx);
+                    match saved {
+                        Ok(()) => Ok(format!("Applied and saved.\n{}", self.describe())),
+                        Err(e) => Err(format!("applied live, but could not save {}: {e}", Config::path().display())),
+                    }
+                }
+                Err(message) => Err(message),
+            },
+        };
+        let _ = reply.send(outcome.map(Reply::text));
+    }
+
+    fn sidebar(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let _ = window;
+        let query = self.filter.read(cx).value().to_lowercase();
+        let active_path = self.chats.get(self.active).and_then(|c| c.read(cx).session_path.clone());
+        let live: HashSet<PathBuf> = self
+            .chats
+            .iter()
+            .filter(|c| c.read(cx).streaming)
+            .filter_map(|c| c.read(cx).session_path.clone())
+            .collect();
+
+        // Group by project, newest group first (sessions are already newest first).
+        let mut order: Vec<String> = Vec::new();
+        let mut groups: std::collections::HashMap<String, Vec<&SessionMeta>> = Default::default();
+        for meta in &self.sessions {
+            if !query.is_empty()
+                && !meta.title.to_lowercase().contains(&query)
+                && !sessions::project_label(&meta.cwd).to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            groups.entry(meta.cwd.clone()).or_insert_with(|| {
+                order.push(meta.cwd.clone());
+                Vec::new()
+            }).push(meta);
+        }
+
+        v_flex()
+            .w(px(self.config.sidebar_width))
+            .h_full()
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(p.border)
+            .bg(Hsla { a: 0.72, ..p.bg })
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(44.))
+                    .px_4()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(p.accent).child("omp"))
+                    .child(Button::new("new-chat").ghost().xsmall().label("+ New chat").on_click(cx.listener(|this, _, window, cx| {
+                        let cwd = this
+                            .chats
+                            .get(this.active)
+                            .map(|c| c.read(cx).cwd.clone())
+                            .unwrap_or_else(|| this.launch_cwd.clone());
+                        this.new_chat(cwd, window, cx);
+                    }))),
+            )
+            .child(div().px_3().pb_2().child(Input::new(&self.filter).small().cleanable(true)))
+            .child(
+                v_flex()
+                    .id("session-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_3()
+                    .gap_3()
+                    .children(order.into_iter().map(|cwd| {
+                        let metas = &groups[&cwd];
+                        let expanded = self.expanded_groups.contains(&cwd) || !query.is_empty();
+                        let shown = if expanded { metas.len() } else { metas.len().min(GROUP_LIMIT) };
+                        let more = metas.len() - shown;
+                        let cwd_new = PathBuf::from(&cwd);
+                        let cwd_toggle = cwd.clone();
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .px_2()
+                                    .py_1()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(sessions::project_label(&cwd)))
+                                    .child(
+                                        Button::new(SharedString::from(format!("grp-new-{cwd}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("+")
+                                            .on_click(cx.listener(move |this, _, window, cx| this.new_chat(cwd_new.clone(), window, cx))),
+                                    ),
+                            )
+                            .children(metas.iter().take(shown).map(|meta| {
+                                let is_active = active_path.as_ref() == Some(&meta.path);
+                                let is_live = live.contains(&meta.path);
+                                let m = (*meta).clone();
+                                h_flex()
+                                    .id(SharedString::from(meta.id.clone()))
+                                    .w_full()
+                                    .px_2()
+                                    .py_1p5()
+                                    .gap_2()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .when(is_active, |d| d.bg(p.surface_hi))
+                                    .hover(|s| s.bg(p.surface))
+                                    .child(div().flex_1().min_w_0().truncate().text_sm().text_color(if is_active { p.text } else { p.muted }).child(meta.title.clone()))
+                                    .child(if is_live {
+                                        div().text_xs().text_color(p.accent).child("●")
+                                    } else {
+                                        div().text_xs().text_color(p.muted).child(sessions::relative_time(meta.updated))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| this.open_session(m.clone(), window, cx)))
+                            }))
+                            .when(more > 0, |d| {
+                                d.child(
+                                    Button::new(SharedString::from(format!("grp-more-{cwd_toggle}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("Show {more} more"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.expanded_groups.insert(cwd_toggle.clone());
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *cx.global::<Palette>();
+        let sidebar = self.sidebar(p, window, cx);
+        let main = self.chats.get(self.active).cloned();
+        div()
+            .size_full()
+            .relative()
+            .bg(p.bg)
+            .text_color(p.text)
+            .on_action(cx.listener(|this, _: &CycleBackdrop, _, cx| this.cycle_backdrop(cx)))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                let cwd = this.chats.get(this.active).map(|c| c.read(cx).cwd.clone()).unwrap_or_else(|| this.launch_cwd.clone());
+                this.new_chat(cwd, window, cx);
+            }))
+            .child(self.backdrop.clone())
+            .child(h_flex().size_full().relative().child(sidebar).child(div().flex_1().min_w_0().h_full().children(main)))
+    }
+}
+
+/// PNG of the window as last drawn, scaled down to at most 1600 px wide.
+fn capture(window: &Window) -> Result<Reply, String> {
+    let shot = window.render_to_image().map_err(|e| format!("screenshot failed: {e}"))?;
+    let (width, height) = shot.dimensions();
+    let shot = if width > 1600 {
+        let h = (height as f32 * 1600.0 / width as f32).round() as u32;
+        image::imageops::resize(&shot, 1600, h.max(1), image::imageops::FilterType::Triangle)
+    } else {
+        shot
+    };
+    let mut png = Vec::new();
+    shot.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| format!("png encoding failed: {e}"))?;
+    Ok(Reply { text: format!("Screenshot of the omp-ui window ({}x{}).", shot.width(), shot.height()), png: Some(png) })
+}
