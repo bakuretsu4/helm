@@ -128,11 +128,11 @@ pub struct History {
     pub prediction: Option<String>,
 }
 
-/// Active-branch transcript from the tail of the session file.
-pub fn load_history(path: &Path) -> History {
-    let Some((lines, truncated)) = tail_lines(path, 6 * 1024 * 1024) else {
-        return History { items: Vec::new(), truncated: false, prediction: None };
-    };
+/// Entries of the session file's tail window and the indexes of the active branch among them,
+/// oldest first. The branch ends at `leaf` when given and known, else at the last entry in the file
+/// (omp only journals a leaf move together with the next message).
+fn read_chain(path: &Path, leaf: Option<&str>) -> Option<(Vec<Value>, Vec<usize>, bool)> {
+    let (lines, truncated) = tail_lines(path, 6 * 1024 * 1024)?;
     let mut entries: Vec<Value> = Vec::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for line in &lines {
@@ -141,17 +141,55 @@ pub fn load_history(path: &Path) -> History {
         by_id.insert(id.to_owned(), entries.len());
         entries.push(entry);
     }
-    // Walk from the last entry up its parent chain; reverse to chronological order.
+    // Walk from the leaf up its parent chain; reverse to chronological order.
     let mut chain = Vec::new();
-    let mut cursor = entries.len().checked_sub(1);
+    let mut cursor = leaf.and_then(|id| by_id.get(id).copied()).or(entries.len().checked_sub(1));
     while let Some(i) = cursor {
         chain.push(i);
-        cursor = entries[i]
-            .get("parentId")
-            .and_then(Value::as_str)
-            .and_then(|pid| by_id.get(pid).copied());
+        cursor = entries[i].get("parentId").and_then(Value::as_str).and_then(|pid| by_id.get(pid).copied());
     }
     chain.reverse();
+    Some((entries, chain, truncated))
+}
+
+/// Message entry of the active branch that shows up as a user or assistant item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchEntry {
+    pub id: String,
+    pub parent: Option<String>,
+    pub user: bool,
+}
+
+/// The user and assistant messages of the active branch, oldest first, exactly those that
+/// [`load_history`] turns into transcript items.
+pub fn branch_entries(path: &Path, leaf: Option<&str>) -> Vec<BranchEntry> {
+    let Some((entries, chain, _)) = read_chain(path, leaf) else { return Vec::new() };
+    chain
+        .into_iter()
+        .filter_map(|i| {
+            let entry = &entries[i];
+            if entry.get("type").and_then(Value::as_str) != Some("message") {
+                return None;
+            }
+            let user = match parse_message(entry.get("message")?) {
+                Parsed::Item(Item::User { .. }) => true,
+                Parsed::Item(Item::Assistant { .. }) => false,
+                _ => return None,
+            };
+            Some(BranchEntry {
+                id: entry.get("id")?.as_str()?.to_owned(),
+                parent: entry.get("parentId").and_then(Value::as_str).map(str::to_owned),
+                user,
+            })
+        })
+        .collect()
+}
+
+/// Active-branch transcript from the tail of the session file.
+pub fn load_history(path: &Path) -> History {
+    let Some((entries, chain, truncated)) = read_chain(path, None) else {
+        return History { items: Vec::new(), truncated: false, prediction: None };
+    };
     let mut items = Vec::new();
     let mut prediction = None;
     for i in chain {
@@ -253,6 +291,23 @@ mod tests {
             Item::Assistant { blocks, .. } => assert!(matches!(&blocks[0], Block::Text(t) if t == "taken branch")),
             other => panic!("expected assistant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn branch_entries_follow_the_leaf_and_skip_tool_results() {
+        let path = write_session(&[
+            r#"{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"one"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"bash","arguments":{}}]}}"#,
+            r#"{"type":"message","id":"r1","parentId":"a1","message":{"role":"toolResult","toolCallId":"t","toolName":"bash","content":[],"isError":false}}"#,
+            r#"{"type":"message","id":"a2","parentId":"r1","message":{"role":"assistant","content":[{"type":"text","text":"x"}]}}"#,
+            r#"{"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"other branch"}}"#,
+        ]);
+        let ids = |leaf| -> Vec<String> { branch_entries(&path, leaf).into_iter().map(|e| e.id).collect() };
+        assert_eq!(ids(None), ["u1", "a1", "u2"], "the last journaled entry decides the branch");
+        assert_eq!(ids(Some("a2")), ["u1", "a1", "a2"], "a rewound leaf is honoured");
+        assert_eq!(branch_entries(&path, Some("u1"))[0].parent, None);
+        assert_eq!(branch_entries(&path, None)[2].parent.as_deref(), Some("a1"));
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

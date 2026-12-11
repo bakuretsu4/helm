@@ -44,6 +44,17 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
 - Messages you send while the agent is working appear in a strip above the composer. Edit puts one back in the
   composer (with its pictures), × drops it, and Send now moves a follow-up ahead.
 
+### Rewind, fork, goals and side questions
+
+- Hover a message: **Rewind** (user messages) continues the conversation from just before it and puts its text back
+  in the composer; the old branch stays in the session file. **Fork** starts a new session holding the conversation
+  up to and including that message. Both are offered only while the agent is idle.
+- The Activity panel starts with the **Goal**: set an objective, then Pause, Resume or Drop it. omp-ui launches omp
+  with an overlay (`~/.config/omp-ui/omp-overlay.yml`, passed with `--config`) so goals keep going between turns;
+  your own config.yml is not touched.
+- `/btw <question>` asks omp something on the side. The answer streams into a card in the transcript and never
+  enters the conversation. Plan mode has no state over RPC, so it stays the `/plan` slash command.
+
 ### Settings
 
 The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour

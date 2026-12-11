@@ -51,6 +51,34 @@ impl ChatView {
             )
     }
 
+    /// Rewind and fork buttons under a message, shown while the pointer is over it.
+    fn branch_actions(&self, ix: usize, item: &VItem, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_branch() {
+            return None;
+        }
+        let (user, ok) = match item {
+            VItem::User { pending, .. } => (true, !pending),
+            VItem::Assistant { blocks } => (false, blocks.iter().any(|b| matches!(b, VBlock::Text { .. }))),
+            _ => return None,
+        };
+        if !ok {
+            return None;
+        }
+        let group = format!("msg-{ix}");
+        let row = h_flex().gap_1().mt_1().invisible().group_hover(group, |s| s.visible()).when(user, |d| d.justify_end());
+        Some(
+            row.when(user, |d| {
+                d.child(Button::new(SharedString::from(format!("rewind-{ix}"))).ghost().xsmall().label("Rewind").on_click(
+                    cx.listener(move |this, _, window, cx| this.rewind_to(ix, window, cx)),
+                ))
+            })
+            .child(Button::new(SharedString::from(format!("fork-{ix}"))).ghost().xsmall().label("Fork").on_click(
+                cx.listener(move |this, _, window, cx| this.fork_from(ix, window, cx)),
+            ))
+            .into_any_element(),
+        )
+    }
+
     fn render_item(&self, ix: usize, item: &VItem, p: Palette, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let last_live = self.live == Some(ix);
         match item {
@@ -76,6 +104,7 @@ impl ChatView {
                         .child(text.clone()),
                 )
                 .into_any_element(),
+            VItem::Side(card) => self.render_side(ix, card, p, cx),
             VItem::Recap { text, label } => v_flex()
                 .w_full()
                 .gap_1()
@@ -715,7 +744,8 @@ impl Render for ChatView {
             .map(|(i, item)| {
                 let ix = first + i;
                 let el = self.render_item(ix, item, p, mono.clone(), cx);
-                anim::rise(div().w_full().child(el), format!("item-{ix}"), ix >= self.fresh_from, cx)
+                let actions = self.branch_actions(ix, item, cx);
+                anim::rise(div().w_full().group(format!("msg-{ix}")).child(el).children(actions), format!("item-{ix}"), ix >= self.fresh_from, cx)
             })
             .collect();
         let empty = self.items.is_empty();

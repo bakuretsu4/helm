@@ -419,6 +419,44 @@ mod tests {
         (view, cx)
     }
 
+    #[gpui_kit::test]
+    fn clicked_messages_map_to_journal_entries_from_the_end(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Config::default());
+            theme::install(&Config::default(), cx);
+        });
+        let path = std::env::temp_dir().join(format!("omp-ui-tree-test-{}.jsonl", std::process::id()));
+        std::fs::write(
+            &path,
+            [
+                r#"{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"one"}}"#,
+                r#"{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"x"}]}}"#,
+                r#"{"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"two"}}"#,
+                r#"{"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","content":[{"type":"text","text":"y"}]}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let meta = SessionMeta { path: path.clone(), id: "tree".into(), cwd: "/tmp".into(), title: "t".into(), updated: SystemTime::now() };
+        let (ui_tx, _) = smol::channel::unbounded();
+        let (view, cx) = cx.add_window_view(|window, cx| ChatView::new(PathBuf::from("/tmp"), Some(meta), ui_tx, window, cx));
+        view.update(cx, |v, _| {
+            fn id(v: &ChatView, ix: usize) -> Option<String> {
+                v.entry_for_item(ix).map(|e| e.id)
+            }
+            assert_eq!(id(v, 0).as_deref(), Some("u1"));
+            assert_eq!(id(v, 2).as_deref(), Some("u2"));
+            assert_eq!(id(v, 3).as_deref(), Some("a2"));
+            // Rewound to just before u2 and not yet journaled: the branch ends at a1.
+            v.leaf_override = Some("a1".into());
+            v.items.truncate(2);
+            assert_eq!(id(v, 1).as_deref(), Some("a1"));
+            assert_eq!(id(v, 0).as_deref(), Some("u1"));
+        });
+        std::fs::remove_file(&path).ok();
+    }
+
     fn draft(view: &gpui_kit::Entity<ChatView>, cx: &mut VisualTestContext) -> String {
         view.read_with(cx, |v, cx| v.draft(cx).0)
     }

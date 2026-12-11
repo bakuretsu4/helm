@@ -3,6 +3,9 @@
 mod activity;
 mod composer;
 mod render;
+mod tree;
+mod goal;
+mod side;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -53,6 +56,8 @@ enum VItem {
     Notice { text: String, error: bool },
     /// Where things stand, written by a small model after the chat sat idle.
     Recap { text: String, label: String },
+    /// A `/btw` question answered beside the conversation; never part of the session.
+    Side(side::SideCard),
 }
 
 enum Dialog {
@@ -107,12 +112,20 @@ pub struct ChatView {
     queue: (Vec<String>, Vec<String>),
     live: Option<usize>,
     live_map: HashMap<i64, usize>,
+    /// Where the active branch ends after a rewind, before the next message is journaled.
+    leaf_override: Option<String>,
+    /// A rewind or fork waiting for omp to start (resumed chats launch it lazily).
+    pending_tree: Option<tree::TreeAction>,
     subagents: Vec<Subagent>,
     activity_open: bool,
     /// Set once the user opens or closes the activity panel themselves; it then stops opening on its own.
     activity_touched: bool,
     steer_target: Option<String>,
     steer_input: Entity<InputState>,
+    goal_input: Entity<InputState>,
+    /// A goal typed before omp was running (resumed chats launch it lazily).
+    pending_goal: Option<String>,
+    pending_side: Option<String>,
     /// Leading steering messages the agent already took; they can no longer be taken back.
     queue_live: usize,
     attachments: Vec<Attachment>,
@@ -136,6 +149,7 @@ pub struct ChatView {
     _pump: Task<()>,
     _sub: Subscription,
     _steer_sub: Subscription,
+    _goal_sub: Subscription,
 }
 
 impl ChatView {
@@ -166,6 +180,13 @@ impl ChatView {
         let _steer_sub = cx.subscribe_in(&steer_input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.send_steer(window, cx);
+            }
+        });
+
+        let goal_input = cx.new(|cx| InputState::new(window, cx).placeholder("What should omp keep working on?"));
+        let _goal_sub = cx.subscribe_in(&goal_input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.start_goal(window, cx);
             }
         });
 
@@ -203,11 +224,16 @@ impl ChatView {
             queue: (Vec::new(), Vec::new()),
             live: None,
             live_map: HashMap::new(),
+            leaf_override: None,
+            pending_tree: None,
             subagents: Vec::new(),
             activity_open: false,
             activity_touched: false,
             steer_target: None,
             steer_input,
+            goal_input,
+            pending_goal: None,
+            pending_side: None,
             queue_live: 0,
             attachments: Vec::new(),
             plus_menu: false,
@@ -225,6 +251,7 @@ impl ChatView {
             _pump: pump,
             _sub,
             _steer_sub,
+            _goal_sub,
         };
         match meta {
             Some(meta) => {
@@ -275,6 +302,15 @@ impl ChatView {
                 self.refresh_state(cx);
                 self.load_models(cx);
                 self.init_subagents(cx);
+                if let Some(question) = self.pending_side.take() {
+                    self.ask_side(question, cx);
+                }
+                if let Some(objective) = self.pending_goal.take() {
+                    self.goal_op(GoalOp::Create, Some(objective), cx);
+                }
+                if let Some(action) = self.pending_tree.take() {
+                    self.run_tree_action(action, window, cx);
+                }
                 for (text, images, behavior) in std::mem::take(&mut self.queued) {
                     self.send_prompt(text, images, behavior, cx);
                 }
@@ -361,11 +397,21 @@ impl ChatView {
             return;
         }
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        if let Some(question) = side::question(&text) {
+            let question = question.to_owned();
+            self.ask_side(question, cx);
+            return;
+        }
         let attachments = std::mem::take(&mut self.attachments);
         self.send_message(text, attachments, behavior, cx);
     }
 
     pub fn send_text(&mut self, text: String, behavior: StreamingBehavior, cx: &mut Context<Self>) {
+        if let Some(question) = side::question(&text) {
+            let question = question.to_owned();
+            self.ask_side(question, cx);
+            return;
+        }
         self.send_message(text, Vec::new(), behavior, cx);
     }
 
@@ -377,6 +423,7 @@ impl ChatView {
         self.suggestions.clear();
         self.activity += 1;
         self.recap_task = None;
+        self.leaf_override = None;
         self.items.push(VItem::User { text: text.clone(), images: thumbs.len(), thumbs, pending: true });
         self.scroll.scroll_to_bottom();
         if !self.named {
@@ -443,6 +490,8 @@ impl ChatView {
                 }
             }
             RpcNotification::SessionSettled(_) => self.refresh_state(cx),
+            RpcNotification::BtwRecord(e) => self.on_btw_record(e.record, cx),
+            RpcNotification::BtwDelta(e) => self.on_btw_delta(&e.record_id, &e.delta, cx),
             RpcNotification::SubagentLifecycle(e) => self.on_subagent_lifecycle(&e.payload, cx),
             RpcNotification::SubagentProgress(e) => self.on_subagent_progress(&e.payload, cx),
             RpcNotification::ExtensionUiRequest(request) => self.on_ui_request(request, window, cx),
@@ -537,6 +586,7 @@ impl ChatView {
                     }
                 }
             }
+            RpcAgentEvent::GoalUpdated(_) => self.refresh_state(cx),
             RpcAgentEvent::QueueUpdate(q) => {
                 self.queue = (q.steering, q.follow_up);
                 self.queue_live = q.live_steered.max(0) as usize;

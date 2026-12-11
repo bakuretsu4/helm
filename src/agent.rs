@@ -24,6 +24,9 @@ pub fn start(cwd: PathBuf, resume: Option<PathBuf>, tools: Vec<HostTool>, tx: sm
         if let Some(path) = resume {
             options.extra_args = vec!["--resume".into(), path.into_os_string()];
         }
+        if let Some(overlay) = settings_overlay() {
+            options.extra_args.extend(["--config".into(), overlay.into_os_string()]);
+        }
         let mut process = options.process();
         process.current_dir(&cwd);
         match Client::spawn(process, ClientOptions { tools, ..ClientOptions::default() }) {
@@ -43,4 +46,16 @@ pub fn start(cwd: PathBuf, resume: Option<PathBuf>, tools: Vec<HostTool>, tx: sm
             }
         }
     });
+}
+
+/// Settings omp-ui needs on top of the user's own, passed with `--config` so their config.yml is untouched:
+/// goals keep going between turns when driven over RPC.
+fn settings_overlay() -> Option<PathBuf> {
+    const OVERLAY: &str = "goal:\n  continuationModes:\n    - interactive\n    - rpc\n";
+    let path = crate::config::Config::path().with_file_name("omp-overlay.yml");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(OVERLAY) {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, OVERLAY).ok()?;
+    }
+    Some(path)
 }

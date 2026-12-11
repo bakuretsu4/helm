@@ -44,7 +44,7 @@ impl ChatView {
     /// The panel opens by itself the first time there is something to show, unless the user already toggled it.
     pub(super) fn maybe_open_activity(&mut self) {
         let has_todos = self.state.as_ref().is_some_and(|s| s.todo_phases.iter().any(|p| !p.tasks.is_empty()));
-        if !self.activity_touched && (!self.subagents.is_empty() || has_todos) {
+        if !self.activity_touched && (!self.subagents.is_empty() || has_todos || self.goal_active()) {
             self.activity_open = true;
         }
     }
@@ -56,7 +56,7 @@ impl ChatView {
             .as_ref()
             .map(|s| s.todo_phases.iter().flat_map(|p| &p.tasks).filter(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::InProgress)).count())
             .unwrap_or(0);
-        running + open_todos
+        running + open_todos + usize::from(self.goal_active())
     }
 
     pub(super) fn cancel_subagent(&mut self, id: String, cx: &mut Context<Self>) {
@@ -206,8 +206,9 @@ impl ChatView {
                     .px_4()
                     .py_4()
                     .gap_5()
+                    .child(self.goal_section(p, cx))
                     .when(phases.is_empty() && self.subagents.is_empty(), |d| {
-                        d.child(div().text_sm().text_color(p.muted).child("Nothing running. Todo lists and subagents appear here while the agent works."))
+                        d.child(div().text_sm().text_color(p.muted).child("Todo lists and subagents appear here while the agent works."))
                     })
                     .when(!phases.is_empty(), |d| d.child(todos))
                     .when(!self.subagents.is_empty(), |d| d.child(agents)),
