@@ -178,6 +178,9 @@ Backdrop kinds:
 - `{"kind": "ascii", "source": "<name or file>", ...}`: `source` is a built-in animation (`plasma`, `rain`,
   `waves`, `stars`) or a text file. A file may hold several frames separated by a line containing only `---`;
   they play at `fps` (0 freezes on the first frame). `color` (`#rrggbb`) defaults to the accent.
+- `{"kind": "scene", "scene": "koi", "opacity": 1, "fps": 12, "cell_px": 14}`: an animated ASCII scene drawn in
+  its own colours (not tinted by the accent): `koi` (koi in a blue pond), `aurora` or `fireflies`. Settings
+  > Theme > Presets applies a scene together with a matching palette.
 
 ## Let the agent restyle the app
 

@@ -39,6 +39,17 @@ pub enum Backdrop {
         #[serde(default = "default_cell")]
         cell_px: f32,
     },
+    /// A built-in animated vector scene (`koi`, `aurora`, `fireflies`): many colours, not tinted by the theme.
+    Scene {
+        scene: String,
+        #[serde(default = "default_scene_opacity")]
+        opacity: f32,
+        /// Frames per second; 0 freezes the scene.
+        #[serde(default = "default_scene_fps")]
+        fps: f32,
+        #[serde(default = "default_cell")]
+        cell_px: f32,
+    },
 }
 
 fn default_image_opacity() -> f32 {
@@ -52,6 +63,12 @@ fn default_fps() -> f32 {
 }
 fn default_cell() -> f32 {
     14.0
+}
+fn default_scene_opacity() -> f32 {
+    1.0
+}
+fn default_scene_fps() -> f32 {
+    12.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +237,15 @@ impl Config {
                 range("backdrop.opacity", *opacity, 0.0, 1.0)?;
                 if !expand(path).is_file() {
                     return Err(format!("backdrop image not found: {path}"));
+                }
+            }
+            Backdrop::Scene { scene, opacity, fps, cell_px } => {
+                range("backdrop.opacity", *opacity, 0.0, 1.0)?;
+                range("backdrop.cell_px", *cell_px, 6.0, 64.0)?;
+                range("backdrop.fps", *fps, 0.0, 60.0)?;
+                if !crate::scene::is_scene(scene) {
+                    let names: Vec<&str> = crate::scene::SCENES.iter().map(|(n, _)| *n).collect();
+                    return Err(format!("backdrop scene `{scene}` is not one of: {}", names.join(", ")));
                 }
             }
             Backdrop::Ascii { source, opacity, color, fps, cell_px } => {

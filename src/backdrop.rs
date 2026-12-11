@@ -60,10 +60,13 @@ impl BackdropView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.frames.clear();
         self._ticker = None;
-        let Backdrop::Ascii { source, fps, .. } = &self.config else { return };
-        let fps = *fps;
-        if !matches!(source.as_str(), "rain" | "plasma" | "waves" | "stars") {
-            let path = expand(source);
+        let (fps, file_source) = match &self.config {
+            Backdrop::Ascii { source, fps, .. } => (*fps, (!matches!(source.as_str(), "rain" | "plasma" | "waves" | "stars")).then(|| source.clone())),
+            Backdrop::Scene { fps, .. } => (*fps, None),
+            _ => return,
+        };
+        if let Some(source) = file_source {
+            let path = expand(&source);
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.frames = text.replace("\r\n", "\n").split("\n---\n").map(str::to_owned).collect();
@@ -79,7 +82,7 @@ impl BackdropView {
         if fps <= 0.0 {
             return;
         }
-        let period = Duration::from_secs_f32(1.0 / fps.clamp(1.0, 30.0));
+        let period = Duration::from_secs_f32(1.0 / fps.clamp(1.0, 60.0));
         self._ticker = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(period).await;
@@ -168,6 +171,22 @@ fn grid(kind: &str, t: f32, cols: usize, rows: usize) -> Vec<String> {
     out
 }
 
+/// One row of a scene as text plus one colour run per stretch of similar colour. Spaces join the run
+/// before them, since they draw nothing, which keeps the number of runs small.
+fn coloured_runs(row: &[(char, u32)], font: &Font) -> (String, Vec<TextRun>) {
+    let mut text = String::with_capacity(row.len());
+    let mut runs: Vec<TextRun> = Vec::new();
+    for &(ch, colour) in row {
+        text.push(ch);
+        let colour: Hsla = rgb(colour & 0xF8_F8_F8).into();
+        match runs.last_mut() {
+            Some(last) if ch == ' ' || last.color == colour => last.len += ch.len_utf8(),
+            _ => runs.push(TextRun { len: ch.len_utf8(), font: font.clone(), color: colour, background_color: None, underline: None, strikethrough: None }),
+        }
+    }
+    (text, runs)
+}
+
 impl Render for BackdropView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg: Hsla = rgb(self.background).into();
@@ -181,6 +200,35 @@ impl Render for BackdropView {
                 .size_full()
                 .child(img(expand(path)).size_full().object_fit(ObjectFit::Cover).opacity(*opacity))
                 .into_any_element(),
+            Backdrop::Scene { scene, opacity, cell_px, .. } => {
+                let size = window.viewport_size();
+                let font_px = *cell_px * 0.9;
+                let cell_w = font_px * 0.6;
+                let cols = ((f32::from(size.width) / cell_w) as usize).clamp(10, 400);
+                let rows = ((f32::from(size.height) / cell_px) as usize).clamp(5, 200);
+                let grid = crate::scene::render(scene, self.start.elapsed().as_secs_f32(), cols, rows, cell_w, *cell_px);
+                let font = Font {
+                    family: cx.theme().mono_font_family.clone(),
+                    features: FontFeatures::default(),
+                    fallbacks: None,
+                    weight: FontWeight::NORMAL,
+                    style: FontStyle::Normal,
+                };
+                div()
+                    .size_full()
+                    .opacity(*opacity)
+                    .flex()
+                    .flex_col()
+                    .font_family(font.family.clone())
+                    .text_size(px(font_px))
+                    .line_height(px(*cell_px))
+                    .whitespace_nowrap()
+                    .children(grid.iter().map(|row| {
+                        let (text, runs) = coloured_runs(row, &font);
+                        div().h(px(*cell_px)).child(StyledText::new(text).with_runs(runs))
+                    }))
+                    .into_any_element()
+            }
             Backdrop::Ascii { source, opacity, color, cell_px, .. } => {
                 let size = window.viewport_size();
                 let font_px = *cell_px * 0.9;

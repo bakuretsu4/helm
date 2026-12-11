@@ -99,6 +99,7 @@ Colours are #rrggbb. backdrop is replaced as a whole, shapes: {\"kind\":\"none\"
 {\"kind\":\"image\",\"path\":\"/abs/or/~/file.png\",\"opacity\":0.16}; \
 {\"kind\":\"ascii\",\"source\":\"plasma|rain|waves|stars|/path/to/art.txt\",\"opacity\":0.22,\"color\":\"#rrggbb\"(optional, defaults to accent),\"fps\":12,\"cell_px\":14}. \
 An ASCII file may contain several animation frames separated by a line containing only `---`; with fps 0 only the first frame shows. \
+{\"kind\":\"scene\",\"scene\":\"koi|aurora|fireflies\",\"opacity\":1,\"fps\":24} (animated multi-colour vector scenes, not tinted by the accent; lower panel_opacity and backdrop_fade to show more of them). \
 Re-applying the same backdrop reloads an edited art file. Returns the resulting settings, or an error to fix and retry.",
             schema(json!({
                 "type": "object",

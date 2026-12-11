@@ -215,16 +215,18 @@ enum Kind {
     None,
     Image,
     Ascii,
+    Scene,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::None, Kind::Image, Kind::Ascii];
+    const ALL: [Kind; 4] = [Kind::None, Kind::Image, Kind::Ascii, Kind::Scene];
 
     fn of(backdrop: &Backdrop) -> Kind {
         match backdrop {
             Backdrop::None => Kind::None,
             Backdrop::Image { .. } => Kind::Image,
             Backdrop::Ascii { .. } => Kind::Ascii,
+            Backdrop::Scene { .. } => Kind::Scene,
         }
     }
 
@@ -233,6 +235,7 @@ impl Kind {
             Kind::None => "None",
             Kind::Image => "Image",
             Kind::Ascii => "ASCII",
+            Kind::Scene => "Scene",
         }
     }
 }
@@ -252,11 +255,20 @@ struct AsciiSettings {
     cell_px: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct SceneSettings {
+    scene: String,
+    opacity: f32,
+    fps: f32,
+    cell_px: f32,
+}
+
 /// The last values used for each backdrop kind, so switching away and back restores them.
 #[derive(Clone, Debug, PartialEq)]
 struct Remembered {
     image: ImageSettings,
     ascii: AsciiSettings,
+    scene: SceneSettings,
 }
 
 impl Default for Remembered {
@@ -270,6 +282,7 @@ impl Default for Remembered {
                 fps: DEFAULT_ASCII_FPS,
                 cell_px: DEFAULT_ASCII_CELL,
             },
+            scene: SceneSettings { scene: crate::scene::SCENES[0].0.to_owned(), opacity: 1.0, fps: 12.0, cell_px: DEFAULT_ASCII_CELL },
         }
     }
 }
@@ -282,6 +295,7 @@ impl Remembered {
             Backdrop::Ascii { source, opacity, color, fps, cell_px } => {
                 self.ascii = AsciiSettings { source: source.clone(), opacity: *opacity, color: color.clone(), fps: *fps, cell_px: *cell_px }
             }
+            Backdrop::Scene { scene, opacity, fps, cell_px } => self.scene = SceneSettings { scene: scene.clone(), opacity: *opacity, fps: *fps, cell_px: *cell_px },
         }
     }
 
@@ -292,6 +306,7 @@ impl Remembered {
             Kind::None => Some(Backdrop::None),
             Kind::Image => (!self.image.path.is_empty()).then(|| Backdrop::Image { path: self.image.path.clone(), opacity: self.image.opacity }),
             Kind::Ascii => Some(self.ascii_backdrop(&self.ascii)),
+            Kind::Scene => Some(Backdrop::Scene { scene: self.scene.scene.clone(), opacity: self.scene.opacity, fps: self.scene.fps, cell_px: self.scene.cell_px }),
         }
     }
 
@@ -306,6 +321,13 @@ impl Remembered {
                 AsciiSettings { source: source.clone(), opacity: *opacity, color: color.clone(), fps: *fps, cell_px: *cell_px }
             }
             _ => self.ascii.clone(),
+        }
+    }
+
+    fn scene_in(&self, backdrop: &Backdrop) -> SceneSettings {
+        match backdrop {
+            Backdrop::Scene { scene, opacity, fps, cell_px } => SceneSettings { scene: scene.clone(), opacity: *opacity, fps: *fps, cell_px: *cell_px },
+            _ => self.scene.clone(),
         }
     }
 
@@ -355,10 +377,13 @@ enum SliderId {
     AsciiFps,
     AsciiCell,
     ImageOpacity,
+    SceneOpacity,
+    SceneFps,
+    SceneCell,
 }
 
 impl SliderId {
-    const ALL: [SliderId; 9] = [
+    const ALL: [SliderId; 12] = [
         SliderId::ContentWidth,
         SliderId::SidebarWidth,
         SliderId::ActivityWidth,
@@ -368,6 +393,9 @@ impl SliderId {
         SliderId::AsciiFps,
         SliderId::AsciiCell,
         SliderId::ImageOpacity,
+        SliderId::SceneOpacity,
+        SliderId::SceneFps,
+        SliderId::SceneCell,
     ];
 
     fn label(self) -> &'static str {
@@ -377,9 +405,9 @@ impl SliderId {
             SliderId::ActivityWidth => "Activity width",
             SliderId::PanelOpacity => "Panel opacity",
             SliderId::BackdropFade => "Backdrop fade",
-            SliderId::AsciiOpacity | SliderId::ImageOpacity => "Opacity",
-            SliderId::AsciiFps => "Frame rate",
-            SliderId::AsciiCell => "Cell size",
+            SliderId::AsciiOpacity | SliderId::ImageOpacity | SliderId::SceneOpacity => "Opacity",
+            SliderId::AsciiFps | SliderId::SceneFps => "Frame rate",
+            SliderId::AsciiCell | SliderId::SceneCell => "Cell size",
         }
     }
 
@@ -389,9 +417,10 @@ impl SliderId {
             SliderId::ContentWidth => (480.0, 1400.0, 10.0),
             SliderId::SidebarWidth => (200.0, 480.0, 4.0),
             SliderId::ActivityWidth => (240.0, 640.0, 4.0),
-            SliderId::PanelOpacity | SliderId::BackdropFade | SliderId::AsciiOpacity | SliderId::ImageOpacity => (0.0, 1.0, 0.01),
+            SliderId::PanelOpacity | SliderId::BackdropFade | SliderId::AsciiOpacity | SliderId::ImageOpacity | SliderId::SceneOpacity => (0.0, 1.0, 0.01),
             SliderId::AsciiFps => (0.0, 30.0, 1.0),
-            SliderId::AsciiCell => (6.0, 64.0, 1.0),
+            SliderId::SceneFps => (0.0, 60.0, 1.0),
+            SliderId::AsciiCell | SliderId::SceneCell => (6.0, 64.0, 1.0),
         }
     }
 
@@ -412,6 +441,9 @@ impl SliderId {
             SliderId::AsciiFps => mem.ascii_in(&config.backdrop).fps,
             SliderId::AsciiCell => mem.ascii_in(&config.backdrop).cell_px,
             SliderId::ImageOpacity => mem.image_in(&config.backdrop).opacity,
+            SliderId::SceneOpacity => mem.scene_in(&config.backdrop).opacity,
+            SliderId::SceneFps => mem.scene_in(&config.backdrop).fps,
+            SliderId::SceneCell => mem.scene_in(&config.backdrop).cell_px,
         }
     }
 
@@ -427,16 +459,19 @@ impl SliderId {
             (SliderId::AsciiFps, Backdrop::Ascii { fps, .. }) => *fps = value,
             (SliderId::AsciiCell, Backdrop::Ascii { cell_px, .. }) => *cell_px = value,
             (SliderId::ImageOpacity, Backdrop::Image { opacity, .. }) => *opacity = value,
+            (SliderId::SceneOpacity, Backdrop::Scene { opacity, .. }) => *opacity = value,
+            (SliderId::SceneFps, Backdrop::Scene { fps, .. }) => *fps = value,
+            (SliderId::SceneCell, Backdrop::Scene { cell_px, .. }) => *cell_px = value,
             _ => {}
         }
     }
 
     fn format(self, value: f32) -> String {
         match self {
-            SliderId::ContentWidth | SliderId::SidebarWidth | SliderId::ActivityWidth | SliderId::AsciiCell => format!("{value:.0} px"),
-            SliderId::PanelOpacity | SliderId::BackdropFade | SliderId::AsciiOpacity | SliderId::ImageOpacity => format!("{:.0}%", value * 100.0),
-            SliderId::AsciiFps if value < 0.5 => "frozen".to_owned(),
-            SliderId::AsciiFps => format!("{value:.0} fps"),
+            SliderId::ContentWidth | SliderId::SidebarWidth | SliderId::ActivityWidth | SliderId::AsciiCell | SliderId::SceneCell => format!("{value:.0} px"),
+            SliderId::PanelOpacity | SliderId::BackdropFade | SliderId::AsciiOpacity | SliderId::ImageOpacity | SliderId::SceneOpacity => format!("{:.0}%", value * 100.0),
+            SliderId::AsciiFps | SliderId::SceneFps if value < 0.5 => "frozen".to_owned(),
+            SliderId::AsciiFps | SliderId::SceneFps => format!("{value:.0} fps"),
         }
     }
 }
@@ -1074,6 +1109,17 @@ impl SettingsView {
         let preview = |value: &str| hex(parse_hex(value).unwrap_or(0), 1.0);
         self.category(Category::Theme, config, p, cx)
             .child(
+                row("Presets", p)
+                    .child(h_flex().gap_2().flex_wrap().children(crate::themes::PRESETS.iter().enumerate().map(|(ix, preset)| {
+                        let button = Button::new(SharedString::from(format!("preset-{ix}"))).small().label(preset.name);
+                        let button = if preset.is_active(config) { button.primary() } else { button.outline() };
+                        button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, move |config, _| preset.apply(config));
+                        }))
+                    })))
+                    .child(note("Colours plus an animated backdrop.", p).w_auto().flex_1()),
+            )
+            .child(
                 h_flex().w_full().gap_3().items_start().child(label_cell("Accent", p).pt(px(4.))).child(
                     v_flex()
                         .flex_1()
@@ -1145,6 +1191,25 @@ impl SettingsView {
                     .child(self.slider_row(SliderId::AsciiOpacity, config, p))
                     .child(self.slider_row(SliderId::AsciiFps, config, p))
                     .child(self.slider_row(SliderId::AsciiCell, config, p))
+            }
+            Kind::Scene => {
+                let current = self.remembered.scene_in(&config.backdrop).scene;
+                body.child(row("Scene", p).child(h_flex().gap_2().children(crate::scene::SCENES.iter().map(|(name, label)| {
+                    let name = *name;
+                    let button = Button::new(SharedString::from(format!("scene-{name}"))).small().label(*label);
+                    let button = if name == current { button.primary() } else { button.outline() };
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit(cx, move |config, mem| {
+                            let mut s = mem.scene_in(&config.backdrop);
+                            s.scene = name.to_owned();
+                            config.backdrop = Backdrop::Scene { scene: s.scene, opacity: s.opacity, fps: s.fps, cell_px: s.cell_px };
+                        });
+                    }))
+                }))))
+                .child(note("Drawn in its own colours, so the accent does not tint it. Lower Panel opacity and Backdrop fade (Layout) to see more of it.", p))
+                .child(self.slider_row(SliderId::SceneOpacity, config, p))
+                .child(self.slider_row(SliderId::SceneFps, config, p))
+                .child(self.slider_row(SliderId::SceneCell, config, p))
             }
         }
     }

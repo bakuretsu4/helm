@@ -600,7 +600,18 @@ impl Workspace {
 
     fn cycle_backdrop(&mut self, cx: &mut Context<Self>) {
         let ascii = |name: &str| Backdrop::Ascii { source: name.into(), opacity: 0.2, color: None, fps: 12.0, cell_px: 14.0 };
-        let presets = [self.config.backdrop.clone(), ascii("rain"), ascii("waves"), ascii("stars"), ascii("plasma"), Backdrop::None];
+        let scene = |name: &str| Backdrop::Scene { scene: name.into(), opacity: 1.0, fps: 12.0, cell_px: 14.0 };
+        let presets = [
+            self.config.backdrop.clone(),
+            ascii("rain"),
+            ascii("waves"),
+            ascii("stars"),
+            ascii("plasma"),
+            scene("koi"),
+            scene("aurora"),
+            scene("fireflies"),
+            Backdrop::None,
+        ];
         self.backdrop_ix = (self.backdrop_ix + 1) % presets.len();
         let next = presets[self.backdrop_ix].clone();
         self.backdrop.update(cx, |b, cx| b.preview(next, cx));
