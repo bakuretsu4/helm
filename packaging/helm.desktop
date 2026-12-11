@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Helm
+GenericName=Coding agent
+Comment=A desktop UI for the omp coding agent
+Exec=@EXEC@
+Icon=helm
+Terminal=false
+Categories=Development;
+StartupWMClass=helm
+Keywords=omp;agent;chat;

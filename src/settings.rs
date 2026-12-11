@@ -1168,6 +1168,11 @@ impl SettingsView {
         let mono = cx.theme().mono_font_family.clone();
         let shortcuts = [
             ("Ctrl+N", "New chat"),
+            ("Ctrl+W", "Close chat"),
+            ("Ctrl+Tab", "Next chat (Alt+1 to 9 jump to one)"),
+            ("Ctrl+K", "Commands"),
+            ("Ctrl+F", "Find in chat"),
+            ("Up", "Edit your last message (empty composer)"),
             ("Ctrl+B", "Cycle backdrops"),
             ("Ctrl+,", "Settings"),
             ("Enter", "Send"),

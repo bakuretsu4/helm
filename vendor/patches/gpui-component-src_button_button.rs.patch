@@ -1,0 +1,16 @@
+--- /gpui-component-0.13.0/src/button/button.rs	2006-07-23 20:21:28.000000000 -0500
++++ gpui-component/src/button/button.rs	2026-12-10 18:56:42.120169003 -0600
+@@ -701,11 +701,9 @@
+             .items_center()
+             .justify_center()
+             .cursor_default()
++            // omp-ui: every enabled button gets the hand cursor, not only link and text buttons.
++            .when(interactive, |this| this.cursor_pointer())
+             .when(
+-                interactive && (self.variant.is_link() || self.variant.is_text()),
+-                |this| this.cursor_pointer(),
+-            )
+-            .when(
+                 !disabled && cx.theme().shadow && normal_style.shadow,
+                 |this| this.shadow_xs(),
+             )

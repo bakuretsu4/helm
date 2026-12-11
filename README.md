@@ -5,6 +5,11 @@ It does not reimplement the agent: each conversation runs a real `omp --mode rpc
 sessions, skills, MCP servers, settings and logins are exactly the ones you use in the terminal.
 Sessions are read from `~/.omp/agent/sessions` and show up in the sidebar grouped by project.
 
+## Install
+
+`scripts/install.sh` builds the release binary and installs it as `~/.local/bin/helm` with a launcher entry and icon
+(`scripts/install.sh --uninstall` removes them; your config is left alone).
+
 ## Run
 
 ```sh
@@ -94,6 +99,18 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
 - While Helm is in the background, a desktop notification (via `notify-send`) appears when a chat finishes or needs
   an answer. Switch it off under Settings, Behaviour.
 - Hover a message for **Copy**; fenced code blocks have their own Copy button.
+
+### Keyboard
+
+Ctrl+N new chat, Ctrl+W close chat, Ctrl+Tab / Ctrl+Shift+Tab next / previous open chat, Alt+1 to 9 jump to an open chat,
+Ctrl+K commands, Ctrl+F find, Escape closes the top sheet or menu, Up in an empty composer edits your last message
+(the hover button on a message is **Edit**).
+
+### Tests
+
+`cargo test` runs the unit and view tests. `scripts/smoke.sh` runs the real window in the isolated virtual session,
+drives it with synthetic clicks and keys (`OMP_UI_SCRIPT`, see `src/script.rs`) and checks the results on disk and in
+screenshots. `vendor/PATCHES.md` lists the vendored crates and what was changed in each.
 
 ### Settings
 

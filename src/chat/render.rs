@@ -97,7 +97,7 @@ impl ChatView {
                 }),
             ))
             .when(branch && user, |d| {
-                d.child(Button::new(SharedString::from(format!("rewind-{ix}"))).ghost().xsmall().label("Rewind").on_click(
+                d.child(Button::new(SharedString::from(format!("rewind-{ix}"))).ghost().xsmall().label("Edit").on_click(
                     cx.listener(move |this, _, window, cx| this.rewind_to(ix, window, cx)),
                 ))
             })
@@ -884,9 +884,11 @@ impl Render for ChatView {
             .min_w_0()
             .h_full()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.add_paths(paths.paths().to_vec(), window, cx)))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.menu_move(-1, cx) {
                     cx.notify();
+                    cx.stop_propagation();
+                } else if this.edit_last_message(window, cx) {
                     cx.stop_propagation();
                 }
             }))

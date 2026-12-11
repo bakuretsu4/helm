@@ -41,6 +41,17 @@ impl ChatView {
         !self.streaming && !self.starting && self.session_path.is_some() && self.prompts_in_flight == 0
     }
 
+    /// Up in an empty composer brings the last message back for editing, like shell history.
+    pub(super) fn edit_last_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let handle = self.input.read(cx).focus_handle(cx);
+        if !handle.is_focused(window) || !self.input.read(cx).value().is_empty() || !self.attachments.is_empty() || !self.can_branch() {
+            return false;
+        }
+        let Some(ix) = self.items.iter().rposition(|i| matches!(i, VItem::User { pending: false, .. })) else { return false };
+        self.rewind_to(ix, window, cx);
+        true
+    }
+
     pub(super) fn rewind_to(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_for_item(ix) else {
             self.push_notice("That message is not saved yet.".into(), false, cx);

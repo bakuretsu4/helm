@@ -23,7 +23,7 @@ use crate::{
     ui_tools::{Op, Reply, UiRequest},
 };
 
-actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat, Dismiss, CloseChat]);
+actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat, Dismiss, CloseChat, NextChat, PrevChat, Chat1, Chat2, Chat3, Chat4, Chat5, Chat6, Chat7, Chat8, Chat9]);
 
 /// Drag markers: the sidebar's right edge and the Activity panel's left edge are resize handles.
 #[derive(Clone)]
@@ -83,6 +83,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-k", OpenPalette, None),
         KeyBinding::new("ctrl-w", CloseChat, None),
+        KeyBinding::new("ctrl-tab", NextChat, None),
+        KeyBinding::new("ctrl-shift-tab", PrevChat, None),
+        KeyBinding::new("alt-1", Chat1, None),
+        KeyBinding::new("alt-2", Chat2, None),
+        KeyBinding::new("alt-3", Chat3, None),
+        KeyBinding::new("alt-4", Chat4, None),
+        KeyBinding::new("alt-5", Chat5, None),
+        KeyBinding::new("alt-6", Chat6, None),
+        KeyBinding::new("alt-7", Chat7, None),
+        KeyBinding::new("alt-8", Chat8, None),
+        KeyBinding::new("alt-9", Chat9, None),
         KeyBinding::new("escape", Dismiss, None),
         KeyBinding::new("ctrl-f", FindInChat, None),
     ]);
@@ -165,6 +176,17 @@ impl Workspace {
         // Dev hooks for scripted runs: open a session file, then send a prompt.
         if let Some(meta) = std::env::var_os("OMP_UI_OPEN").and_then(|p| sessions::read_head(std::path::Path::new(&p))) {
             this.open_session(meta, window, cx);
+        }
+        if let Ok(path) = std::env::var("OMP_UI_SCRIPT") {
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::script::parse(&t)) {
+                Ok(steps) => cx
+                    .spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+                        crate::script::run(steps, cx).await;
+                    })
+                    .detach(),
+                Err(error) => eprintln!("omp-ui: OMP_UI_SCRIPT {path}: {error}"),
+            }
         }
         if std::env::var_os("OMP_UI_LIBRARY").is_some() {
             cx.spawn_in(window, async move |this, cx| {
@@ -314,6 +336,15 @@ impl Workspace {
         if let Some(chat) = self.chats.iter().find(|c| c.read(cx).session_path.as_deref() == Some(path)).cloned() {
             self.close_chat(chat, window, cx);
         }
+    }
+
+    /// Brings the `ix`th open chat to the front (ignored when there is none).
+    fn switch_chat(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get(ix).cloned() else { return };
+        self.active = ix;
+        self.finished_unseen.remove(&chat.entity_id());
+        chat.update(cx, |c, cx| c.focus_input(window, cx));
+        cx.notify();
     }
 
     pub fn is_open(&self, path: &std::path::Path, cx: &App) -> bool {
@@ -803,6 +834,23 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CycleBackdrop, _, cx| this.cycle_backdrop(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &NextChat, window, cx| {
+                let n = this.chats.len().max(1);
+                this.switch_chat((this.active + 1) % n, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PrevChat, window, cx| {
+                let n = this.chats.len().max(1);
+                this.switch_chat((this.active + n - 1) % n, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Chat1, window, cx| this.switch_chat(0, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat2, window, cx| this.switch_chat(1, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat3, window, cx| this.switch_chat(2, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat4, window, cx| this.switch_chat(3, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat5, window, cx| this.switch_chat(4, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat6, window, cx| this.switch_chat(5, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat7, window, cx| this.switch_chat(6, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat8, window, cx| this.switch_chat(7, window, cx)))
+            .on_action(cx.listener(|this, _: &Chat9, window, cx| this.switch_chat(8, window, cx)))
             .on_action(cx.listener(|this, _: &CloseChat, window, cx| this.run_palette(PaletteAction::CloseChat, window, cx)))
             .on_action(cx.listener(|this, _: &FindInChat, window, cx| this.run_palette(PaletteAction::Find, window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {

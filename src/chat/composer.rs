@@ -457,6 +457,17 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    #[gpui_kit::test]
+    fn up_arrow_only_edits_the_last_message_from_an_empty_composer(cx: &mut TestAppContext) {
+        let (view, cx) = chat(cx);
+        let tried = view.update_in(cx, |v, window, cx| v.edit_last_message(window, cx));
+        assert!(!tried, "no message to bring back in an empty chat");
+        view.update_in(cx, |v, window, cx| {
+            v.items.push(VItem::User { text: "hello".into(), images: 0, thumbs: Vec::new(), pending: true });
+            assert!(!v.edit_last_message(window, cx), "a message that is not saved yet cannot be rewound");
+        });
+    }
+
     fn draft(view: &gpui_kit::Entity<ChatView>, cx: &mut VisualTestContext) -> String {
         view.read_with(cx, |v, cx| v.draft(cx).0)
     }

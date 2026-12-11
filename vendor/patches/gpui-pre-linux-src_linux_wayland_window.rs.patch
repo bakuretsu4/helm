@@ -1,0 +1,15 @@
+--- /gpui-pre-linux-0.3.16/src/linux/wayland/window.rs	2006-07-23 20:21:28.000000000 -0500
++++ gpui-pre-linux/src/linux/wayland/window.rs	2026-12-10 01:14:21.058133667 -0600
+@@ -2047,6 +2047,12 @@
+         self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
+     }
+ 
++    fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
++        let mut state = self.borrow_mut();
++        let renderer = state.renderer.as_mut().ok_or_else(|| anyhow::anyhow!("window has no renderer"))?;
++        renderer.render_to_image(scene)
++    }
++
+     fn draw(&self, scene: &Scene) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
