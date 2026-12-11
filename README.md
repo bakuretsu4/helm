@@ -89,7 +89,10 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
 ### Settings
 
 The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour
-switches. Everything applies live and is saved to the config file.
+switches. Everything applies live and is saved to the config file. Each category has its own Reset button (greyed
+out while it is at its defaults); "Reset to defaults" at the bottom resets everything.
+
+In the sidebar, a chat that is working shows a pulsing dot.
 
 ## Appearance
 
