@@ -8,6 +8,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{sessions::SessionMeta, theme::Palette, workspace::Workspace};
@@ -68,6 +69,18 @@ impl Render for ManageView {
                         window.close_sheet(cx);
                     }))),
             )
+            .when(self.workspace.read(cx).is_open(&self.meta.path, cx), |d| {
+                d.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().text_color(p.muted).child("This chat is open, with its own omp process using memory."))
+                        .child(Button::new("manage-close").small().outline().label("Close chat").on_click(cx.listener(|this, _, window, cx| {
+                            let path = this.meta.path.clone();
+                            this.workspace.update(cx, |w, cx| w.close_chat_at(&path, window, cx));
+                            window.close_sheet(cx);
+                        }))),
+                )
+            })
             .child(
                 v_flex()
                     .gap_2()

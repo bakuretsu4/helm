@@ -56,28 +56,56 @@ impl ChatView {
 
     /// Rewind and fork buttons under a message, shown while the pointer is over it.
     fn branch_actions(&self, ix: usize, item: &VItem, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.can_branch() {
-            return None;
-        }
-        let (user, ok) = match item {
-            VItem::User { pending, .. } => (true, !pending),
-            VItem::Assistant { blocks } => (false, blocks.iter().any(|b| matches!(b, VBlock::Text { .. }))),
+        let (user, text) = match item {
+            VItem::User { pending, text, .. } if !pending => (true, text.clone()),
+            VItem::Assistant { blocks } => {
+                let text = blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        VBlock::Text { text, .. } if !text.is_empty() => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                if text.is_empty() {
+                    return None;
+                }
+                (false, text)
+            }
             _ => return None,
         };
-        if !ok {
-            return None;
-        }
+        let branch = self.can_branch();
         let group = format!("msg-{ix}");
+        let copied = self.copied == Some(ix);
         let row = h_flex().gap_1().mt_1().invisible().group_hover(group, |s| s.visible()).when(user, |d| d.justify_end());
         Some(
-            row.when(user, |d| {
+            row.child(Button::new(SharedString::from(format!("copy-{ix}"))).ghost().xsmall().label(if copied { "Copied" } else { "Copy" }).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    this.copied = Some(ix);
+                    cx.notify();
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.copied == Some(ix) {
+                                this.copied = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }),
+            ))
+            .when(branch && user, |d| {
                 d.child(Button::new(SharedString::from(format!("rewind-{ix}"))).ghost().xsmall().label("Rewind").on_click(
                     cx.listener(move |this, _, window, cx| this.rewind_to(ix, window, cx)),
                 ))
             })
-            .child(Button::new(SharedString::from(format!("fork-{ix}"))).ghost().xsmall().label("Fork").on_click(
-                cx.listener(move |this, _, window, cx| this.fork_from(ix, window, cx)),
-            ))
+            .when(branch, |d| {
+                d.child(Button::new(SharedString::from(format!("fork-{ix}"))).ghost().xsmall().label("Fork").on_click(
+                    cx.listener(move |this, _, window, cx| this.fork_from(ix, window, cx)),
+                ))
+            })
             .into_any_element(),
         )
     }
@@ -131,7 +159,16 @@ impl ChatView {
                         .w_full()
                         .text_sm()
                         .text_color(p.text)
-                        .child(TextView::new(state).selectable(true).stream_fade(last_live && self.streaming))
+                        .child(TextView::new(state).selectable(true).stream_fade(last_live && self.streaming).code_block_actions(|block, _, _| {
+                            let code = block.code();
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            std::hash::Hash::hash(&code.as_ref(), &mut hasher);
+                            Button::new(SharedString::from(format!("code-copy-{}", std::hash::Hasher::finish(&hasher))))
+                                .ghost()
+                                .xsmall()
+                                .label("Copy")
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
+                        }))
                         .into_any_element(),
                     VBlock::Thinking(text) => {
                         let key = format!("think-{ix}-{bi}");
@@ -709,6 +746,22 @@ impl ChatView {
             .w_full()
             .gap_2()
             .children(self.dialogs.iter().map(|d| anim::fade(div().w_full().child(self.render_dialog(d, p, cx)), format!("dialog-{}", d.id()), cx)))
+            .when(self.exited, |d| {
+                d.child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .items_center()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(p.danger)
+                        .bg(p.surface)
+                        .child(div().flex_1().text_sm().text_color(p.text).child(if self.items.is_empty() { "omp stopped." } else { "omp stopped. Your chat is safe on disk." }))
+                        .child(Button::new("restart-omp").small().primary().label("Restart").on_click(cx.listener(|this, _, _, cx| this.restart(cx)))),
+                )
+            })
             .children(self.suggestion_row(p, cx))
             .children(self.queue_strip(p, cx))
             .children(completion.map(|c| self.completion_menu(c, p, cx)))

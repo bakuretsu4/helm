@@ -23,7 +23,7 @@ use crate::{
     ui_tools::{Op, Reply, UiRequest},
 };
 
-actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat, Dismiss]);
+actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat, Dismiss, CloseChat]);
 
 /// Drag markers: the sidebar's right edge and the Activity panel's left edge are resize handles.
 #[derive(Clone)]
@@ -82,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("ctrl-w", CloseChat, None),
         KeyBinding::new("escape", Dismiss, None),
         KeyBinding::new("ctrl-f", FindInChat, None),
     ]);
@@ -309,6 +310,62 @@ impl Workspace {
         }
     }
 
+    pub fn close_chat_at(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.iter().find(|c| c.read(cx).session_path.as_deref() == Some(path)).cloned() {
+            self.close_chat(chat, window, cx);
+        }
+    }
+
+    pub fn is_open(&self, path: &std::path::Path, cx: &App) -> bool {
+        self.chats.iter().any(|c| c.read(cx).session_path.as_deref() == Some(path))
+    }
+
+    /// Closes a chat and stops its omp process (memory comes back); the session stays on disk. A chat that is
+    /// still working asks first, since closing aborts it.
+    pub fn close_chat(&mut self, chat: Entity<ChatView>, window: &mut Window, cx: &mut Context<Self>) {
+        if !chat.read(cx).working() {
+            self.close_chat_now(chat, window, cx);
+            return;
+        }
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, chat) = (this.clone(), chat.clone());
+            alert
+                .title("Stop this chat?")
+                .description("The agent is still working. Closing the chat stops it. The conversation so far stays in your history.")
+                .ok_text("Stop and close")
+                .cancel_text("Keep working")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let chat = chat.clone();
+                    let _ = this.update(cx, |this, cx| this.close_chat_now(chat, window, cx));
+                    true
+                })
+        });
+    }
+
+    fn close_chat_now(&mut self, chat: Entity<ChatView>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.chats.iter().position(|c| *c == chat) else { return };
+        let cwd = chat.read(cx).cwd.clone();
+        self.chats.remove(ix);
+        self.finished_unseen.remove(&chat.entity_id());
+        if ix < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.chats.len().saturating_sub(1));
+        if let Some(client) = chat.update(cx, |c, _| c.take_client()) {
+            cx.background_executor().spawn(async move { stop_server(client) }).detach();
+        }
+        if self.chats.is_empty() {
+            self.new_chat(cwd, window, cx);
+        } else {
+            self.finished_unseen.remove(&self.chats[self.active].entity_id());
+            let active = self.chats[self.active].clone();
+            active.update(cx, |c, cx| c.focus_input(window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn is_pinned(&self, id: &str) -> bool {
         self.pins.contains(id)
     }
@@ -368,6 +425,7 @@ impl Workspace {
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut entries = vec![
             entry("New chat", "Ctrl+N", PaletteAction::NewChat),
+            entry("Close this chat", "Ctrl+W, stops its omp process", PaletteAction::CloseChat),
             entry("Settings", "Ctrl+,", PaletteAction::Settings),
             entry("Connections", "accounts, MCP, skills", PaletteAction::Connections),
             entry("Find in this chat", "Ctrl+F", PaletteAction::Find),
@@ -390,6 +448,11 @@ impl Workspace {
                 self.new_chat(cwd, window, cx);
             }
             PaletteAction::Settings => self.open_settings(window, cx),
+            PaletteAction::CloseChat => {
+                if let Some(chat) = active {
+                    self.close_chat(chat, window, cx);
+                }
+            }
             PaletteAction::Connections => self.open_library(window, cx),
             PaletteAction::Backdrop => self.cycle_backdrop(cx),
             PaletteAction::Open(meta) => self.open_session(meta, window, cx),
@@ -740,6 +803,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CycleBackdrop, _, cx| this.cycle_backdrop(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseChat, window, cx| this.run_palette(PaletteAction::CloseChat, window, cx)))
             .on_action(cx.listener(|this, _: &FindInChat, window, cx| this.run_palette(PaletteAction::Find, window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
                 let cwd = this.chats.get(this.active).map(|c| c.read(cx).cwd.clone()).unwrap_or_else(|| this.launch_cwd.clone());

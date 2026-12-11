@@ -114,6 +114,10 @@ pub struct ChatView {
     commands: Vec<AvailableSlashCommand>,
     models: Vec<ModelPickerRow>,
     model_menu: bool,
+    /// omp quit on its own; the composer offers a restart.
+    exited: bool,
+    /// Index of the message whose Copy button was just pressed.
+    copied: Option<usize>,
     branch: Option<String>,
     model_search: Entity<InputState>,
     model_query: String,
@@ -253,6 +257,8 @@ impl ChatView {
             commands: Vec::new(),
             models: Vec::new(),
             model_menu: false,
+            exited: false,
+            copied: None,
             branch,
             model_search,
             model_query: String::new(),
@@ -344,6 +350,7 @@ impl ChatView {
         match msg {
             AgentMsg::Started(client) => {
                 self.starting = false;
+                self.exited = false;
                 self.client = Some(client.clone());
                 self.refresh_state(cx);
                 self.load_models(cx);
@@ -374,7 +381,7 @@ impl ChatView {
                 self.streaming = false;
                 self.prompts_in_flight = 0;
                 self.starting = false;
-                self.push_notice("The omp process exited.".into(), true, cx);
+                self.exited = true;
             }
             AgentMsg::Event(Event::Notification(n)) => self.on_notification(n, window, cx),
             AgentMsg::Event(_) => {}
@@ -600,6 +607,10 @@ impl ChatView {
                     self.push_notice(error.message, true, cx);
                 }
                 self.refresh_state(cx);
+                if completed && !self.streaming && !window.is_window_active() && cx.global::<Config>().notifications {
+                    let body = self.last_reply_line().unwrap_or_else(|| "Finished.".into());
+                    crate::notify::send(&self.title, &body);
+                }
                 if completed {
                     // The session file exists by now, and its title or modified time changed.
                     cx.emit(ChatEvent::SessionChanged);
@@ -897,6 +908,18 @@ impl ChatView {
     fn on_ui_request(&mut self, request: ExtensionUiRequest, window: &mut Window, cx: &mut Context<Self>) {
         // Dialog inputs need a window; they are created lazily by the render pass
         // for text-entry kinds, so here only plain data is stored.
+        if !window.is_window_active() && cx.global::<Config>().notifications {
+            let title = match &request {
+                ExtensionUiRequest::Select(r) => Some(r.title.clone()),
+                ExtensionUiRequest::Confirm(r) => Some(r.title.clone()),
+                ExtensionUiRequest::Input(r) => Some(r.title.clone()),
+                ExtensionUiRequest::Editor(r) => Some(r.title.clone()),
+                _ => None,
+            };
+            if let Some(title) = title {
+                crate::notify::send(&self.title, &format!("Needs you: {title}"));
+            }
+        }
         match request {
             ExtensionUiRequest::Select(r) => self.dialogs.push(Dialog::Select {
                 id: r.id,
@@ -1005,6 +1028,29 @@ fn result_text(result: &Value) -> String {
 
 /// What the Connections sheet needs from a chat.
 impl ChatView {
+    /// First line of the newest assistant message's text, for a notification.
+    fn last_reply_line(&self) -> Option<String> {
+        self.items.iter().rev().find_map(|item| match item {
+            VItem::Assistant { blocks } => blocks.iter().rev().find_map(|b| match b {
+                VBlock::Text { text, .. } if !text.trim().is_empty() => Some(text.trim().lines().next().unwrap_or("").to_owned()),
+                _ => None,
+            }),
+            _ => None,
+        })
+    }
+
+    /// Whether the agent is mid-turn.
+    pub fn working(&self) -> bool {
+        self.streaming
+    }
+
+    /// Starts omp again after it quit, resuming this session.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        self.exited = false;
+        self.start(cx);
+        cx.notify();
+    }
+
     /// Nothing has been said in this chat yet.
     pub fn is_blank(&self) -> bool {
         self.items.is_empty()

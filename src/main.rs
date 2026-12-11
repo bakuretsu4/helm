@@ -20,6 +20,7 @@ mod palette;
 mod pins;
 mod ring;
 mod model;
+mod notify;
 mod sessions;
 mod subagents;
 mod settings;

@@ -15,6 +15,7 @@ use crate::{sessions::SessionMeta, theme::Palette, workspace::Workspace};
 pub enum PaletteAction {
     NewChat,
     Settings,
+    CloseChat,
     Connections,
     Activity,
     Find,

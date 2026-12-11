@@ -97,6 +97,8 @@ pub struct Config {
     pub dictation: bool,
     /// The one-time "enable dictation?" question has been answered.
     pub dictation_asked: bool,
+    /// Desktop notification when a chat finishes or needs an answer while Helm is in the background.
+    pub notifications: bool,
 }
 
 /// Values `approval_mode` accepts besides the empty "use omp's setting".
@@ -131,6 +133,7 @@ impl Default for Config {
             approval_mode: String::new(),
             dictation: false,
             dictation_asked: false,
+            notifications: true,
         }
     }
 }
