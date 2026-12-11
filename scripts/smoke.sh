@@ -4,8 +4,9 @@
 #
 #   scripts/smoke.sh            # builds target/debug/omp-ui first
 #
-# Coordinates are window pixels at the default 1320x840 window and default config; if the layout changes on
-# purpose, move them here.
+# Coordinates are window pixels at the default 1320x840 window and default config. A screenshot of the virtual
+# screen shows the window offset by about (39, 40), so subtract that from positions read off a screenshot. If the
+# layout changes on purpose, move them here.
 set -u
 cd "$(dirname "$0")/.."
 cargo build -q 2>&1 | tail -3
