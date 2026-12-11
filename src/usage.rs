@@ -158,7 +158,7 @@ pub fn parse(json: &str, now_ms: i64) -> Result<Snapshot, String> {
         let (provider, who) = identity(&v);
         let known = problems.iter().any(|p| p.provider == provider && p.who == who) || accounts.iter().any(|a| a.provider == provider && a.who == who);
         if !known {
-            problems.push(Problem { provider, who, text: "no usage data available".into() });
+            problems.push(Problem { provider, who, text: "no usage data yet; it appears after this account makes a request".into() });
         }
     }
     Ok(Snapshot { accounts, problems })
@@ -189,10 +189,10 @@ fn run_omp(args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn fetch(fresh: bool) -> Result<Snapshot, String> {
-    if fresh {
-        run_omp(&["usage", "invalidate"])?;
-    }
+/// Reads omp's report. omp refetches from a provider itself once its cache is stale. Helm never runs
+/// `omp usage invalidate`: Anthropic's numbers come from the headers of real requests (its usage
+/// endpoint rejects some accounts), so wiping the cache leaves them with no data until the next request.
+fn fetch() -> Result<Snapshot, String> {
     parse(&run_omp(&["usage", "--json"])?, now_ms())
 }
 
@@ -205,17 +205,17 @@ pub struct UsageView {
 impl UsageView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = Self { snapshot: None, loading: false, fetched_at_ms: 0 };
-        this.load(false, window, cx);
+        this.load(window, cx);
         this
     }
 
-    fn load(&self, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn load(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.loading = true;
                 cx.notify();
             });
-            let result = cx.background_executor().spawn(async move { fetch(fresh) }).await;
+            let result = cx.background_executor().spawn(async move { fetch() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.fetched_at_ms = now_ms();
@@ -272,7 +272,7 @@ impl Render for UsageView {
                 .outline()
                 .disabled(self.loading)
                 .label("Refresh")
-                .on_click(cx.listener(|this, _, window, cx| this.load(true, window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
         );
         let body = match &self.snapshot {
             None => v_flex().child(div().mt_4().text_sm().text_color(p.muted).child("Loading…")),
@@ -372,7 +372,7 @@ mod tests {
             [
                 "anthropic|c@x.com|login expired, sign in again in Connections",
                 "anthropic|d@x.com|rejected by its organisation's policy, retrying in 1h 54m",
-                "google|e@x.com|no usage data available",
+                "google|e@x.com|no usage data yet; it appears after this account makes a request",
             ],
             "b@x.com has a report and d@x.com is already listed as rejected, so neither is repeated"
         );

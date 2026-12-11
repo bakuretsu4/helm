@@ -96,7 +96,7 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
   session stats.
 - **Usage** (sidebar, or Ctrl+K > Usage): rate-limit use for every signed-in provider and account, from `omp usage --json`:
   a bar per window (for example Claude 5 Hour and 7 Day) with time until it resets, plans, saved limit resets, and
-  accounts that need signing in again. Refresh re-fetches from the providers.
+  accounts that need signing in again. Refresh re-reads omp's report (omp refetches from a provider when its cache is stale).
 - **Tool approval** (Settings, Behaviour) sets omp's `--approval-mode` for chats started afterwards: ask for writes and
   commands, ask and remember, ask for commands only, or never ask. Prompts appear in the chat. The default keeps
   whatever omp's own config says.
