@@ -140,6 +140,9 @@ pub struct ChatView {
     voice: voice::Voice,
     voice_base: String,
     voice_capture: String,
+    /// The latest transcript of the capture, and how much of it a sent message already took.
+    voice_heard: String,
+    voice_consumed: String,
     pending_rename: Option<String>,
     stats: Option<SessionStats>,
     pending_side: Option<String>,
@@ -271,6 +274,8 @@ impl ChatView {
             voice: voice::Voice::Idle,
             voice_base: String::new(),
             voice_capture: String::new(),
+            voice_heard: String::new(),
+            voice_consumed: String::new(),
             pending_rename: None,
             stats: None,
             pending_side: None,
@@ -533,6 +538,7 @@ impl ChatView {
         self.activity += 1;
         self.recap_task = None;
         self.leaf_override = None;
+        self.voice_checkpoint();
         self.items.push(VItem::User { text: text.clone(), images: thumbs.len(), thumbs, pending: true });
         self.scroll.scroll_to_bottom();
         if !self.named {

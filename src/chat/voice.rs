@@ -16,6 +16,21 @@ pub(super) enum VoiceState {
     Recording,
 }
 
+/// What `text` (the transcript so far) adds to `consumed`, the part already sent as a message while
+/// dictation kept recording. The recogniser may revise the tail of what it had heard, so the shared
+/// prefix is cut back to a word boundary.
+pub(super) fn unheard(consumed: &str, text: &str) -> String {
+    if consumed.is_empty() {
+        return text.to_owned();
+    }
+    let shared = consumed.chars().zip(text.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>();
+    let mut cut = shared;
+    if shared < consumed.len() {
+        cut = text[..shared].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    }
+    text[cut..].trim_start().to_owned()
+}
+
 /// The draft as it was when dictation began, followed by what was heard so far.
 pub(super) fn compose(base: &str, heard: &str) -> String {
     let heard = heard.trim();
@@ -30,6 +45,15 @@ pub(super) fn compose(base: &str, heard: &str) -> String {
 }
 
 impl ChatView {
+    /// A message was sent while dictation is still recording: what has been heard so far belongs to that
+    /// message, and the composer starts over for the rest.
+    pub(super) fn voice_checkpoint(&mut self) {
+        if !matches!(self.voice, Voice::Idle) {
+            self.voice_consumed = self.voice_heard.clone();
+            self.voice_base.clear();
+        }
+    }
+
     pub(super) fn voice_state(&self) -> VoiceState {
         match self.voice {
             Voice::Idle => VoiceState::Idle,
@@ -76,6 +100,8 @@ impl ChatView {
                 let capture = format!("omp-ui-{}", self.activity);
                 self.voice = Voice::Starting;
                 self.voice_base = self.input.read(cx).value().to_string();
+                self.voice_heard.clear();
+                self.voice_consumed.clear();
                 self.voice_capture = capture.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let result = cx.background_executor().spawn(async move { client.call(&DictationStartCommand { capture_id: capture }) }).await;
@@ -121,7 +147,9 @@ impl ChatView {
         if e.capture_id != self.voice_capture || matches!(self.voice, Voice::Idle) {
             return;
         }
-        self.set_draft(compose(&self.voice_base, &e.text), window, cx);
+        self.voice_heard = e.text.clone();
+        let new = unheard(&self.voice_consumed, &e.text);
+        self.set_draft(compose(&self.voice_base, &new), window, cx);
     }
 
     pub(super) fn on_dictation_end(&mut self, e: DictationEndEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -146,7 +174,7 @@ impl ChatView {
             self.push_notice(message, true, cx);
         }
         let draft = match text {
-            Some(text) => compose(&self.voice_base, &text),
+            Some(text) => compose(&self.voice_base, &unheard(&self.voice_consumed, &text)),
             None => self.voice_base.clone(),
         };
         self.set_draft(draft, window, cx);
@@ -155,7 +183,17 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use super::compose;
+    use super::{compose, unheard};
+
+    #[test]
+    fn text_already_sent_is_not_dictated_again() {
+        assert_eq!(unheard("", "hello there"), "hello there");
+        assert_eq!(unheard("hello there", "hello there and more"), "and more");
+        assert_eq!(unheard("hello there", "hello there"), "");
+        // The recogniser revised the last word it had heard.
+        assert_eq!(unheard("send it to the its", "send it to the it's done"), "it's done");
+        assert_eq!(unheard("something else", "wholly different"), "wholly different");
+    }
 
     #[test]
     fn dictation_joins_the_draft_and_the_heard_text() {
