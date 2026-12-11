@@ -86,6 +86,15 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
   the current model. Click anywhere outside the model or `+` menu to close it.
 - The app's on-screen name is the `APP_NAME` constant in `src/main.rs`.
 
+### Closing chats, notifications and copying
+
+- **Ctrl+W** (or ⋯ → Close chat, or the palette) closes the current chat and stops its omp process; the session stays in
+  the sidebar. A chat that is still working asks first.
+- If omp quits on its own, a bar above the composer offers **Restart**, which resumes the same session.
+- While Helm is in the background, a desktop notification (via `notify-send`) appears when a chat finishes or needs
+  an answer. Switch it off under Settings, Behaviour.
+- Hover a message for **Copy**; fenced code blocks have their own Copy button.
+
 ### Settings
 
 The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour
