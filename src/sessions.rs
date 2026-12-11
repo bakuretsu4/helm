@@ -124,12 +124,14 @@ pub struct History {
     pub items: Vec<Item>,
     /// True when the file was longer than the window that was read.
     pub truncated: bool,
+    /// Raw reply of the last composer prediction omp journaled after the final message, if any.
+    pub prediction: Option<String>,
 }
 
 /// Active-branch transcript from the tail of the session file.
 pub fn load_history(path: &Path) -> History {
     let Some((lines, truncated)) = tail_lines(path, 6 * 1024 * 1024) else {
-        return History { items: Vec::new(), truncated: false };
+        return History { items: Vec::new(), truncated: false, prediction: None };
     };
     let mut entries: Vec<Value> = Vec::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();
@@ -151,13 +153,25 @@ pub fn load_history(path: &Path) -> History {
     }
     chain.reverse();
     let mut items = Vec::new();
+    let mut prediction = None;
     for i in chain {
         let entry = &entries[i];
         match entry.get("type").and_then(Value::as_str) {
             Some("message") => {
+                prediction = None;
                 if let Some(msg) = entry.get("message") {
                     push_parsed(&mut items, parse_message(msg));
                 }
+            }
+            Some("model_usage") if entry.get("purpose").and_then(Value::as_str) == Some("composer-prediction") => {
+                let completion = entry.get("completion");
+                let offered = completion.and_then(|c| c.get("offered")).and_then(Value::as_bool) != Some(false);
+                let finished = entry.get("stopReason").and_then(Value::as_str) == Some("stop");
+                prediction = completion
+                    .and_then(|c| c.get("reply"))
+                    .and_then(Value::as_str)
+                    .filter(|_| offered && finished)
+                    .map(str::to_owned);
             }
             Some("compaction") => items.push(Item::Notice {
                 text: "Earlier context was compacted".into(),
@@ -166,7 +180,25 @@ pub fn load_history(path: &Path) -> History {
             _ => {}
         }
     }
-    History { items, truncated }
+    History { items, truncated, prediction }
+}
+
+/// The newest idle recap omp's terminal UI journaled for `session_id`, with its unix timestamp.
+/// Read-only; any failure (no database, locked, no row) is "no recap".
+pub fn last_recap(session_id: &str) -> Option<(String, i64)> {
+    let path = std::env::var_os("OMP_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".omp/agent"))
+        .join("history.db");
+    let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(400)).ok()?;
+    db.query_row(
+        "SELECT recap, created_at FROM session_recaps WHERE session_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+        [session_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )
+    .ok()
+    .filter(|(recap, _)| !recap.trim().is_empty())
 }
 
 pub fn relative_time(t: SystemTime) -> String {
@@ -196,7 +228,9 @@ mod tests {
     use crate::model::Block;
 
     fn write_session(lines: &[&str]) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("omp-ui-test-{}-{}.jsonl", std::process::id(), lines.len()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("omp-ui-test-{}-{n}.jsonl", std::process::id()));
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         path
     }
@@ -219,6 +253,28 @@ mod tests {
             Item::Assistant { blocks, .. } => assert!(matches!(&blocks[0], Block::Text(t) if t == "taken branch")),
             other => panic!("expected assistant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn prediction_survives_only_when_nothing_followed_it() {
+        let usage = r#"{"type":"model_usage","id":"u","parentId":"b","purpose":"composer-prediction","stopReason":"stop","completion":{"offered":true,"reply":"Run the tests\nCommit it"}}"#;
+        let path = write_session(&[
+            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"go"}}"#,
+            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+            usage,
+        ]);
+        let history = load_history(&path);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(history.prediction.as_deref(), Some("Run the tests\nCommit it"));
+
+        let path = write_session(&[
+            r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"go"}}"#,
+            usage.replace("\"parentId\":\"b\"", "\"parentId\":\"a\"").as_str(),
+            r#"{"type":"message","id":"c","parentId":"u","message":{"role":"user","content":"next"}}"#,
+        ]);
+        let history = load_history(&path);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(history.prediction, None);
     }
 
     #[test]

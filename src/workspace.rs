@@ -22,12 +22,13 @@ use crate::{
     ui_tools::{Op, Reply, UiRequest},
 };
 
-actions!(omp_ui, [CycleBackdrop, NewChat]);
+actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-b", CycleBackdrop, None),
         KeyBinding::new("ctrl-n", NewChat, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
     ]);
 }
 
@@ -92,6 +93,19 @@ impl Workspace {
         if let Some(meta) = std::env::var_os("OMP_UI_OPEN").and_then(|p| sessions::read_head(std::path::Path::new(&p))) {
             this.open_session(meta, window, cx);
         }
+        if std::env::var_os("OMP_UI_SETTINGS").is_some() {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.open_settings(window, cx));
+            })
+            .detach();
+        }
+        if std::env::var_os("OMP_UI_DRAFT").is_some() || std::env::var_os("OMP_UI_ATTACH").is_some() {
+            let draft = std::env::var("OMP_UI_DRAFT").ok();
+            let attach = std::env::var_os("OMP_UI_ATTACH").map(PathBuf::from);
+            let chat = this.chats[this.active].clone();
+            chat.update(cx, |chat, cx| chat.preload(draft, attach, window, cx));
+        }
         if let Ok(prompt) = std::env::var("OMP_UI_PROMPT") {
             let chat = this.chats[this.active].clone();
             chat.update(cx, |chat, cx| chat.send_text(prompt, omp_rpc::StreamingBehavior::Steer, cx));
@@ -142,12 +156,28 @@ impl Workspace {
         self.adopt(chat, window, cx);
     }
 
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::settings::open(cx.weak_entity(), window, cx);
+    }
+
     fn cycle_backdrop(&mut self, cx: &mut Context<Self>) {
         let ascii = |name: &str| Backdrop::Ascii { source: name.into(), opacity: 0.2, color: None, fps: 12.0, cell_px: 14.0 };
         let presets = [self.config.backdrop.clone(), ascii("rain"), ascii("waves"), ascii("stars"), ascii("plasma"), Backdrop::None];
         self.backdrop_ix = (self.backdrop_ix + 1) % presets.len();
         let next = presets[self.backdrop_ix].clone();
         self.backdrop.update(cx, |b, cx| b.preview(next, cx));
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Validates, applies live and saves `config`. The settings sheet calls this on every change.
+    pub fn set_config(&mut self, config: Config, cx: &mut Context<Self>) -> Result<(), String> {
+        config.validate()?;
+        let saved = config.save();
+        self.apply(config, cx);
+        saved.map_err(|e| format!("applied, but could not save {}: {e}", Config::path().display()))
     }
 
     fn apply(&mut self, config: Config, cx: &mut Context<Self>) {
@@ -333,6 +363,25 @@ impl Workspace {
                             })
                     })),
             )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(44.))
+                    .px_3()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        Button::new("open-settings")
+                            .ghost()
+                            .small()
+                            .label("Settings")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child("Ctrl+,")),
+            )
             .into_any_element()
     }
 }
@@ -348,6 +397,7 @@ impl Render for Workspace {
             .bg(p.bg)
             .text_color(p.text)
             .on_action(cx.listener(|this, _: &CycleBackdrop, _, cx| this.cycle_backdrop(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
                 let cwd = this.chats.get(this.active).map(|c| c.read(cx).cwd.clone()).unwrap_or_else(|| this.launch_cwd.clone());
                 this.new_chat(cwd, window, cx);

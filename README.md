@@ -21,7 +21,24 @@ cargo run --release      # needs the pinned nightly in rust-toolchain.toml and `
 | Ctrl+N | New chat in the current project |
 | Ctrl+B | Cycle backdrops (this session only) |
 
-Typing `/` in the composer lists omp's slash commands.
+### Composer
+
+- `/` lists omp's slash commands; `@` completes project files (gitignore-aware, fuzzy). Up/Down moves,
+  Tab or Enter accepts, Esc closes.
+- `+` attaches a picture or file. Pictures show as thumbnails and travel with the message; other files become
+  `@path` mentions. Paste a picture with Ctrl+V, or drop files onto the window.
+- After each finished turn up to three suggested next messages appear above the composer; Tab takes the first.
+  When a session is resumed, the suggestions and the last recap omp's terminal UI saved for it come back.
+- After the chat has been idle (default 2 minutes) a one-paragraph recap is added to the transcript.
+
+omp's RPC mode generates neither suggestions nor recaps, so omp-ui asks the `helper_model` (default: your `smol`
+role) through a short headless `omp -p` run with no tools and no session file. This costs one small request per
+finished turn for suggestions and one per idle recap. Turn either off in Settings.
+
+### Settings
+
+The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour
+switches. Everything applies live and is saved to the config file.
 
 ## Appearance
 
@@ -54,14 +71,17 @@ agent only; nothing is written to disk). Screenshots render the window's last fr
 without focus and never include other windows; this needs the patched `vendor/gpui-pre-wgpu` and
 `vendor/gpui-pre-linux` (upstream gpui only implements `render_to_image` on its test platform).
 Changes apply live and are saved to `config.json`. Besides the settings above the agent can set `text`,
-`muted`, `content_width`, `sidebar_width`, `panel_opacity` and `backdrop_fade`. For custom ASCII art it
+`muted`, `content_width`, `sidebar_width`, `panel_opacity`, `backdrop_fade`, `animations`, `recap`,
+`recap_idle_seconds`, `suggestions`, `autocomplete` and `helper_model`. For custom ASCII art it
 writes a file under `~/.config/omp-ui/art/` and points `backdrop.source` at it. Invalid values (bad colour,
 missing file, unknown key) are rejected with a message so the agent can retry.
 
 ## Scripted runs
 
 `OMP_UI_OPEN=<session.jsonl>` opens a session at startup; `OMP_UI_PROMPT='...'` sends a prompt in the
-first chat. Intended for headless smoke tests.
+first chat; `OMP_UI_DRAFT='...'` / `OMP_UI_ATTACH=<image>` fill the composer; `OMP_UI_SETTINGS=1` opens the
+settings sheet. `scripts/headless-shot.sh OUT.png [wait] [WxH]` runs the app in an isolated virtual KWin session
+(own D-Bus, throwaway config) and saves a screenshot.
 
 ## Layout
 
@@ -69,6 +89,9 @@ first chat. Intended for headless smoke tests.
 - `src/sessions.rs`: session store reader (head-only listing, tail-only history; files can be 100+ MB).
 - `src/model.rs`: transcript model shared by disk history and the live event stream.
 - `src/chat.rs`, `src/chat/render.rs`: one conversation: streaming, tools, approvals, composer.
+- `src/chat/composer.rs`: completion menus, attachments, paste/drop, suggestions and recap scheduling.
+- `src/assist.rs`, `src/files.rs`, `src/attach.rs`, `src/anim.rs`, `src/settings.rs`: helper-model runs, project file index,
+  image attachments, transitions, settings sheet.
 - `src/form.rs`: renders the HTML form dialogs omp's `ask` tool sends, and builds the reply.
 - `src/workspace.rs`, `src/backdrop.rs`, `src/theme.rs`, `src/config.rs`: window, sidebar, look.
 - `vendor/omp-rpc`: the Rust client from the omp repo (`sdk/rust/omp-rpc`) plus an `rpc_ui` launch option.

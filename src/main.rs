@@ -1,12 +1,17 @@
 extern crate gpui_kit as gpui;
 
 mod agent;
+mod anim;
+mod assist;
+mod attach;
 mod backdrop;
 mod chat;
 mod config;
+mod files;
 mod form;
 mod model;
 mod sessions;
+mod settings;
 mod theme;
 mod ui_tools;
 mod workspace;

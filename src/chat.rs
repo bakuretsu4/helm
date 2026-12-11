@@ -1,5 +1,6 @@
 //! One conversation: transcript, composer, approvals, and the omp process behind it.
 
+mod composer;
 mod render;
 
 use std::{
@@ -13,7 +14,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Paste, Textarea, TextareaState},
     text::{TextView, TextViewState},
     v_flex,
 };
@@ -23,6 +24,9 @@ use serde_json::Value;
 
 use crate::{
     agent::{self, AgentMsg},
+    assist,
+    attach::Attachment,
+    config::Config,
     model::{self, Block, Item, ToolBlock, cap, one_line, tool_from_call, tool_summary},
     sessions::{self, SessionMeta},
     theme::Palette,
@@ -42,9 +46,11 @@ enum VBlock {
 }
 
 enum VItem {
-    User { text: String, images: usize, pending: bool },
+    User { text: String, images: usize, thumbs: Vec<Arc<Image>>, pending: bool },
     Assistant { blocks: Vec<VBlock> },
     Notice { text: String, error: bool },
+    /// Where things stand, written by a small model after the chat sat idle.
+    Recap { text: String, label: String },
 }
 
 enum Dialog {
@@ -81,7 +87,7 @@ pub struct ChatView {
     input: Entity<TextareaState>,
     client: Option<Arc<Client>>,
     starting: bool,
-    queued: Vec<(String, Option<StreamingBehavior>)>,
+    queued: Vec<(String, Vec<ImageContent>, Option<StreamingBehavior>)>,
     pub streaming: bool,
     named: bool,
     /// True until the first prompt of a chat created in this app has been sent.
@@ -96,6 +102,22 @@ pub struct ChatView {
     queue: (Vec<String>, Vec<String>),
     live: Option<usize>,
     live_map: HashMap<i64, usize>,
+    attachments: Vec<Attachment>,
+    plus_menu: bool,
+    /// Index of the highlighted row in the `/` or `@` menu.
+    menu_sel: usize,
+    /// Query the highlight belongs to; a new query resets it to the first row.
+    menu_key: String,
+    /// Draft text at the moment Escape closed the menu; the menu stays closed while it is unchanged.
+    menu_dismissed: Option<String>,
+    files: Option<Arc<Vec<String>>>,
+    files_loading: bool,
+    suggestions: Vec<String>,
+    /// Bumped on every user action and every new turn; late helper results for an older value are dropped.
+    activity: u64,
+    recap_task: Option<Task<()>>,
+    /// Items before this index came from disk and do not animate in.
+    fresh_from: usize,
     tx: smol::channel::Sender<AgentMsg>,
     ui_tx: smol::channel::Sender<crate::ui_tools::UiRequest>,
     _pump: Task<()>,
@@ -114,7 +136,7 @@ impl ChatView {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
-                .placeholder("Message omp…  (Enter to send, Shift+Enter for newline)")
+                .placeholder("Message omp…")
                 .submit_on_enter(true)
         });
         let _sub = cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
@@ -122,7 +144,7 @@ impl ChatView {
                 let behavior = if *secondary { StreamingBehavior::FollowUp } else { StreamingBehavior::Steer };
                 this.submit(behavior, window, cx);
             }
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => this.on_draft_changed(cx),
             _ => {}
         });
 
@@ -159,6 +181,17 @@ impl ChatView {
             queue: (Vec::new(), Vec::new()),
             live: None,
             live_map: HashMap::new(),
+            attachments: Vec::new(),
+            plus_menu: false,
+            menu_sel: 0,
+            menu_key: String::new(),
+            menu_dismissed: None,
+            files: None,
+            files_loading: false,
+            suggestions: Vec::new(),
+            activity: 0,
+            recap_task: None,
+            fresh_from: 0,
             tx,
             ui_tx,
             _pump: pump,
@@ -175,6 +208,14 @@ impl ChatView {
                     let view = this.to_view(item, cx);
                     this.items.push(view);
                 }
+                if let Some((text, at)) = sessions::last_recap(&meta.id) {
+                    let ago = sessions::relative_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at.max(0) as u64));
+                    this.items.push(VItem::Recap { text, label: format!("Recap, {ago} ago") });
+                }
+                if let Some(reply) = history.prediction {
+                    this.suggestions = assist::parse_suggestions(&reply, 3);
+                }
+                this.fresh_from = this.items.len();
                 this.scroll.scroll_to_bottom();
             }
             None => this.start(cx),
@@ -204,8 +245,8 @@ impl ChatView {
                 self.client = Some(client.clone());
                 self.refresh_state(cx);
                 self.load_models(cx);
-                for (text, behavior) in std::mem::take(&mut self.queued) {
-                    self.send_prompt(text, behavior, cx);
+                for (text, images, behavior) in std::mem::take(&mut self.queued) {
+                    self.send_prompt(text, images, behavior, cx);
                 }
             }
             AgentMsg::Failed(error) => {
@@ -284,31 +325,42 @@ impl ChatView {
     fn submit(&mut self, behavior: StreamingBehavior, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
         let text = text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
-        self.send_text(text, behavior, cx);
+        let attachments = std::mem::take(&mut self.attachments);
+        self.send_message(text, attachments, behavior, cx);
     }
 
     pub fn send_text(&mut self, text: String, behavior: StreamingBehavior, cx: &mut Context<Self>) {
+        self.send_message(text, Vec::new(), behavior, cx);
+    }
+
+    fn send_message(&mut self, text: String, attachments: Vec<Attachment>, behavior: StreamingBehavior, cx: &mut Context<Self>) {
+        let text = if text.is_empty() { "See the attached image.".to_owned() } else { text };
         let behavior = self.streaming.then_some(behavior);
-        self.items.push(VItem::User { text: text.clone(), images: 0, pending: true });
+        let thumbs = attachments.iter().map(|a| a.preview.clone()).collect::<Vec<_>>();
+        let images = attachments.iter().map(Attachment::to_content).collect::<Vec<_>>();
+        self.suggestions.clear();
+        self.activity += 1;
+        self.recap_task = None;
+        self.items.push(VItem::User { text: text.clone(), images: thumbs.len(), thumbs, pending: true });
         self.scroll.scroll_to_bottom();
         if !self.named {
             self.named = true;
             self.title = one_line(&text, 60);
         }
         if self.client.is_some() {
-            self.send_prompt(text, behavior, cx);
+            self.send_prompt(text, images, behavior, cx);
         } else {
-            self.queued.push((text, behavior));
+            self.queued.push((text, images, behavior));
             self.start(cx);
         }
         cx.notify();
     }
 
-    fn send_prompt(&mut self, text: String, behavior: Option<StreamingBehavior>, cx: &mut Context<Self>) {
+    fn send_prompt(&mut self, text: String, images: Vec<ImageContent>, behavior: Option<StreamingBehavior>, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.is_new) {
             let name = one_line(&text, 60);
             self.call_bg(SetSessionNameCommand { name }, cx, |this, _, cx| {
@@ -317,7 +369,8 @@ impl ChatView {
             });
         }
         self.streaming = true;
-        self.call_bg(PromptCommand { message: text, images: None, streaming_behavior: behavior }, cx, |this, result, cx| {
+        let images = (!images.is_empty()).then_some(images);
+        self.call_bg(PromptCommand { message: text, images, streaming_behavior: behavior }, cx, |this, result, cx| {
             if let Err(error) = result {
                 this.streaming = false;
                 this.push_notice(format!("Prompt failed: {error}"), true, cx);
@@ -336,10 +389,14 @@ impl ChatView {
             RpcNotification::RpcAgentEvent(event) => self.on_agent_event(event, cx),
             RpcNotification::PromptResult(result) => {
                 self.streaming = false;
+                let completed = matches!(result.status, PromptStatus::Completed);
                 if let Some(error) = result.error {
                     self.push_notice(error.message, true, cx);
                 }
                 self.refresh_state(cx);
+                if completed {
+                    self.after_turn(cx);
+                }
             }
             RpcNotification::SessionSettled(_) => self.refresh_state(cx),
             RpcNotification::ExtensionUiRequest(request) => self.on_ui_request(request, window, cx),
@@ -358,7 +415,12 @@ impl ChatView {
 
     fn on_agent_event(&mut self, event: RpcAgentEvent, cx: &mut Context<Self>) {
         match event {
-            RpcAgentEvent::AgentStart(_) => self.streaming = true,
+            RpcAgentEvent::AgentStart(_) => {
+                self.streaming = true;
+                self.suggestions.clear();
+                self.activity += 1;
+                self.recap_task = None;
+            }
             RpcAgentEvent::AgentEnd(end) => {
                 if end.is_terminal == Some(true) {
                     self.streaming = false;
@@ -394,7 +456,7 @@ impl ChatView {
                                 }
                             }
                             if !echoed {
-                                self.items.push(VItem::User { text, images, pending: false });
+                                self.items.push(VItem::User { text, images, thumbs: Vec::new(), pending: false });
                             }
                         }
                     }
@@ -582,7 +644,7 @@ impl ChatView {
 
     fn to_view(&self, item: Item, cx: &mut Context<Self>) -> VItem {
         match item {
-            Item::User { text, images } => VItem::User { text, images, pending: false },
+            Item::User { text, images } => VItem::User { text, images, thumbs: Vec::new(), pending: false },
             Item::Notice { text, error } => VItem::Notice { text, error },
             Item::Assistant { blocks, .. } => VItem::Assistant {
                 blocks: blocks

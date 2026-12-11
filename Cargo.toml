@@ -5,7 +5,9 @@ edition = "2024"
 
 [dependencies]
 gpui-kit = { version = "0.13", features = ["test-support"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ignore = "0.4"
+rusqlite = { version = "0.44", features = ["bundled"] }
 base64 = "0.22"
 omp-rpc = { path = "vendor/omp-rpc" }
 serde_json = "1"

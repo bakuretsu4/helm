@@ -76,6 +76,18 @@ pub struct Config {
     /// 0..1 strength of the darkening gradient that keeps text readable over the backdrop.
     pub backdrop_fade: f32,
     pub backdrop: Backdrop,
+    /// Fade/slide transitions for messages, menus and dialogs.
+    pub animations: bool,
+    /// Short LLM recap of where things stand after the chat has been idle.
+    pub recap: bool,
+    /// Seconds idle after a finished turn before the recap is generated (10..3600).
+    pub recap_idle_seconds: u32,
+    /// Suggested next messages above the composer after each finished turn.
+    pub suggestions: bool,
+    /// `@file` and slash-command completion menus in the composer.
+    pub autocomplete: bool,
+    /// Model (or omp role) for recaps and suggestions, e.g. `smol` or `anthropic/claude-haiku-5-5`.
+    pub helper_model: String,
 }
 
 impl Default for Config {
@@ -92,6 +104,12 @@ impl Default for Config {
             panel_opacity: 0.82,
             backdrop_fade: 0.96,
             backdrop: Backdrop::Ascii { source: "plasma".into(), opacity: 0.18, color: None, fps: 12.0, cell_px: 14.0 },
+            animations: true,
+            recap: true,
+            recap_idle_seconds: 120,
+            suggestions: true,
+            autocomplete: true,
+            helper_model: "smol".into(),
         }
     }
 }
@@ -164,6 +182,10 @@ impl Config {
         range("sidebar_width", self.sidebar_width, 200.0, 480.0)?;
         range("panel_opacity", self.panel_opacity, 0.0, 1.0)?;
         range("backdrop_fade", self.backdrop_fade, 0.0, 1.0)?;
+        range("recap_idle_seconds", self.recap_idle_seconds as f32, 10.0, 3600.0)?;
+        if self.helper_model.trim().is_empty() {
+            return Err("`helper_model` must not be empty".into());
+        }
         match &self.backdrop {
             Backdrop::None => {}
             Backdrop::Image { path, opacity } => {

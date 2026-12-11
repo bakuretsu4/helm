@@ -113,7 +113,13 @@ Re-applying the same backdrop reloads an edited art file. Returns the resulting 
                     "sidebar_width": {"type": "number", "description": "200-480 px"},
                     "panel_opacity": {"type": "number", "description": "0-1 opacity of cards/composer/bubbles; lower shows more backdrop"},
                     "backdrop_fade": {"type": "number", "description": "0-1 strength of the darkening gradient over the backdrop (0 shows it fully)"},
-                    "backdrop": {"type": "object", "description": "see tool description"}
+                    "backdrop": {"type": "object", "description": "see tool description"},
+                    "animations": {"type": "boolean", "description": "fade/slide transitions for messages, menus and dialogs"},
+                    "recap": {"type": "boolean", "description": "short recap of where things stand after the chat sat idle"},
+                    "recap_idle_seconds": {"type": "integer", "description": "10-3600 seconds idle before the recap is written"},
+                    "suggestions": {"type": "boolean", "description": "suggested next messages above the composer"},
+                    "autocomplete": {"type": "boolean", "description": "@file and slash-command completion menus"},
+                    "helper_model": {"type": "string", "description": "model or omp role used for recaps and suggestions, e.g. smol"}
                 },
                 "additionalProperties": false
             })),

@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use crate::config::Config;
+use crate::{anim, config::Config};
+use super::composer::Completion;
 use crate::form::{Field as FormField, Form, Node as FormNode, TextEntity};
 
 const WORDMARK: &str = r"
@@ -12,7 +13,7 @@ const WORDMARK: &str = r"
 ";
 
 impl ChatView {
-    fn header(&self, p: Palette) -> impl IntoElement {
+    fn header(&self, p: Palette, cx: &App) -> impl IntoElement {
         h_flex()
             .w_full()
             .h(px(44.))
@@ -33,14 +34,14 @@ impl ChatView {
                     .text_color(p.muted)
                     .child(sessions::project_label(&self.cwd.to_string_lossy())),
             )
-            .when(self.streaming, |d| d.child(div().text_xs().text_color(p.accent).child("● working")))
+            .when(self.streaming, |d| d.child(anim::pulse(div().text_xs().text_color(p.accent).child("● working"), "working-dot", cx)))
             .when(self.starting, |d| d.child(div().text_xs().text_color(p.muted).child("starting omp…")))
     }
 
     fn render_item(&self, ix: usize, item: &VItem, p: Palette, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let last_live = self.live == Some(ix);
         match item {
-            VItem::User { text, images, pending } => h_flex()
+            VItem::User { text, images, thumbs, pending } => h_flex()
                 .w_full()
                 .justify_end()
                 .child(
@@ -48,13 +49,28 @@ impl ChatView {
                         .max_w(px(640.))
                         .px_4()
                         .py_2p5()
+                        .gap_2()
                         .rounded_2xl()
                         .bg(p.surface_hi)
                         .text_color(if *pending { p.muted } else { p.text })
                         .text_sm()
-                        .child(text.clone())
-                        .when(*images > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{images} image(s)")))),
+                        .when(!thumbs.is_empty(), |d| {
+                            d.child(h_flex().flex_wrap().gap_2().children(thumbs.iter().map(|t| {
+                                img(t.clone()).w(px(96.)).h(px(72.)).rounded_lg().object_fit(ObjectFit::Cover)
+                            })))
+                        })
+                        .when(thumbs.is_empty() && *images > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{images} image(s)"))))
+                        .child(text.clone()),
                 )
+                .into_any_element(),
+            VItem::Recap { text, label } => v_flex()
+                .w_full()
+                .gap_1()
+                .pl_3()
+                .border_l_2()
+                .border_color(p.accent)
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(label.clone()))
+                .child(div().text_sm().text_color(p.muted).child(text.clone()))
                 .into_any_element(),
             VItem::Notice { text, error } => div()
                 .w_full()
@@ -149,10 +165,13 @@ impl ChatView {
                     .child(div().w(px(14.)).text_color(p.muted).child(glyph))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(tool.name.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(tool_summary(tool)))
-                    .child(div().text_xs().text_color(status_color).child(status)),
+                    .child({
+                        let status = div().text_xs().text_color(status_color).child(status);
+                        if tool.running { anim::pulse(status, format!("tool-run-{}", tool.id), cx) } else { status.into_any_element() }
+                    }),
             )
             .when(open, |d| {
-                d.child(
+                d.child(anim::fade(
                     v_flex()
                         .px_3()
                         .pb_2()
@@ -171,7 +190,9 @@ impl ChatView {
                                     .child(result),
                             )
                         }),
-                )
+                    format!("tool-body-{}", tool.id),
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -374,7 +395,167 @@ impl ChatView {
         }
     }
 
-    fn composer(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn suggestion_row(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.suggestions.is_empty() || self.streaming || !self.dialogs.is_empty() || !cx.global::<Config>().suggestions {
+            return None;
+        }
+        if !self.input.read(cx).value().is_empty() {
+            return None;
+        }
+        let chips = self.suggestions.iter().enumerate().map(|(i, text)| {
+            let pick = text.clone();
+            let chip = h_flex()
+                .id(SharedString::from(format!("sug-{i}")))
+                .max_w(px(420.))
+                .gap_2()
+                .px_3()
+                .py_1()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface)
+                .cursor_pointer()
+                .text_sm()
+                .text_color(p.muted)
+                .hover(|s| s.text_color(p.text).border_color(p.accent))
+                .when(i == 0, |d| d.child(div().text_xs().px_1().rounded_sm().bg(p.surface_hi).text_color(p.muted).child("Tab")))
+                .child(div().min_w_0().truncate().child(text.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.use_suggestion(pick.clone(), window, cx)));
+            anim::rise(chip, format!("sug-{i}-{}", text.len()), true, cx)
+        });
+        Some(h_flex().w_full().flex_wrap().gap_2().children(chips.collect::<Vec<_>>()).into_any_element())
+    }
+
+    fn completion_menu(&self, completion: &Completion, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let sel = self.menu_sel;
+        let row = |i: usize| {
+            h_flex()
+                .id(SharedString::from(format!("comp-{i}")))
+                .px_3()
+                .py_1p5()
+                .gap_3()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .when(i == sel, |d| d.bg(p.surface))
+                .hover(|s| s.bg(p.surface))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu_sel = i;
+                    this.accept_completion(window, cx);
+                }))
+        };
+        let (kind, rows): (&str, Vec<AnyElement>) = match completion {
+            Completion::Slash(items) => (
+                "slash",
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, description))| {
+                        row(i)
+                            .child(div().text_color(if i == sel { p.accent } else { p.text }).child(format!("/{name}")))
+                            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(description.clone()))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+            Completion::Mention { items, indexing, .. } => {
+                let mut rows: Vec<AnyElement> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        let (dir, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(d, n)| (d, n));
+                        row(i)
+                            .child(div().text_color(if i == sel { p.accent } else { p.text }).child(name.to_owned()))
+                            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(dir.to_owned()))
+                            .into_any_element()
+                    })
+                    .collect();
+                if *indexing {
+                    rows.push(div().px_3().py_1p5().text_xs().text_color(p.muted).child("Indexing project files…").into_any_element());
+                }
+                ("mention", rows)
+            }
+        };
+        anim::fade(
+            v_flex().w_full().p_1().rounded_xl().border_1().border_color(p.border).bg(p.surface_hi).children(rows),
+            format!("menu-{kind}"),
+            cx,
+        )
+    }
+
+    fn plus_menu_view(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let item = |id: &'static str, title: &'static str, hint: &'static str| {
+            h_flex()
+                .id(id)
+                .px_3()
+                .py_1p5()
+                .gap_3()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .text_color(p.text)
+                .hover(|s| s.bg(p.surface))
+                .child(div().child(title))
+                .child(div().text_xs().text_color(p.muted).child(hint))
+        };
+        anim::fade(
+            v_flex()
+                .w(px(300.))
+                .p_1()
+                .rounded_xl()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface_hi)
+                .child(item("plus-file", "Attach image or file", "or paste, or drop").on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx))))
+                .child(item("plus-mention", "Mention a project file", "@").on_click(cx.listener(|this, _, window, cx| this.start_mention(window, cx)))),
+            "menu-plus",
+            cx,
+        )
+    }
+
+    fn attachment_row(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_2()
+            .children(self.attachments.iter().enumerate().map(|(i, a)| {
+                let chip = div()
+                    .id(SharedString::from(format!("att-{i}")))
+                    .relative()
+                    .w(px(64.))
+                    .h(px(64.))
+                    .child(img(a.preview.clone()).size_full().rounded_lg().object_fit(ObjectFit::Cover))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("att-x-{i}")))
+                            .absolute()
+                            .top(px(-4.))
+                            .right(px(-4.))
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(p.surface_hi)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .text_color(p.muted)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(p.danger))
+                            .child("×")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.attachments.remove(i);
+                                cx.notify();
+                            })),
+                    );
+                anim::rise(chip, format!("att-{i}-{}", a.bytes.len()), true, cx)
+            }))
+            .into_any_element()
+    }
+
+    fn composer(&self, p: Palette, completion: Option<&Completion>, cx: &mut Context<Self>) -> AnyElement {
         let streaming = self.streaming;
         let thinking = self
             .state
@@ -384,46 +565,15 @@ impl ChatView {
             .unwrap_or_else(|| "thinking".into());
         let ctx = self.state.as_ref().and_then(|s| s.context_usage.as_ref()).map(|c| format!("ctx {:.0}%", c.percent));
         let queued = self.queue.0.len() + self.queue.1.len();
-        let draft = self.input.read(cx).value().to_string();
-        let slash: Vec<(String, String)> = if draft.starts_with('/') && !draft.contains(char::is_whitespace) {
-            let prefix = draft.trim_start_matches('/').to_lowercase();
-            self.commands
-                .iter()
-                .filter(|c| c.name.trim_start_matches('/').to_lowercase().starts_with(&prefix))
-                .take(8)
-                .map(|c| (c.name.trim_start_matches('/').to_owned(), c.description.clone().unwrap_or_default()))
-                .collect()
-        } else {
-            Vec::new()
-        };
         v_flex()
             .w_full()
             .gap_2()
-            .children(self.dialogs.iter().map(|d| self.render_dialog(d, p, cx)))
-            .when(!slash.is_empty(), |d| {
-                d.child(
-                    v_flex().w_full().p_1().rounded_xl().border_1().border_color(p.border).bg(p.surface_hi).children(slash.into_iter().enumerate().map(|(i, (name, description))| {
-                        let insert = format!("/{name} ");
-                        h_flex()
-                            .id(SharedString::from(format!("slash-{i}")))
-                            .px_3()
-                            .py_1p5()
-                            .gap_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.surface))
-                            .text_sm()
-                            .child(div().text_color(p.accent).child(format!("/{name}")))
-                            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(description))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.input.update(cx, |input, cx| input.set_value(insert.clone(), window, cx));
-                                this.focus_input(window, cx);
-                            }))
-                    })),
-                )
-            })
+            .children(self.dialogs.iter().map(|d| anim::fade(div().w_full().child(self.render_dialog(d, p, cx)), format!("dialog-{}", d.id()), cx)))
+            .children(self.suggestion_row(p, cx))
+            .children(completion.map(|c| self.completion_menu(c, p, cx)))
+            .when(self.plus_menu, |d| d.child(self.plus_menu_view(p, cx)))
             .when(self.model_menu, |d| {
-                d.child(
+                d.child(anim::fade(
                     v_flex()
                         .id("model-menu")
                         .w_full()
@@ -457,7 +607,9 @@ impl ChatView {
                                     cx.notify();
                                 }))
                         })),
-                )
+                    "menu-model",
+                    cx,
+                ))
             })
             .child(
                 v_flex()
@@ -470,12 +622,18 @@ impl ChatView {
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
+                    .when(!self.attachments.is_empty(), |d| d.child(self.attachment_row(p, cx)))
                     .child(Textarea::new(&self.input).bordered(false))
                     .child(
                         h_flex()
                             .w_full()
                             .gap_1p5()
                             .items_center()
+                            .child(Button::new("plus").ghost().small().label("+").on_click(cx.listener(|this, _, _, cx| {
+                                this.plus_menu = !this.plus_menu;
+                                this.model_menu = false;
+                                cx.notify();
+                            })))
                             .child(
                                 Button::new("model-chip")
                                     .ghost()
@@ -483,6 +641,7 @@ impl ChatView {
                                     .label(self.model_chip())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.model_menu = !this.model_menu;
+                                        this.plus_menu = false;
                                         cx.notify();
                                     })),
                             )
@@ -513,18 +672,63 @@ impl Render for ChatView {
         let p = *cx.global::<Palette>();
         let content_width = cx.global::<Config>().content_width;
         let mono = cx.theme().mono_font_family.clone();
+        let completion = self.completion(cx);
+        if let Some(c) = &completion {
+            let key = match c {
+                Completion::Slash(items) => items.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(","),
+                Completion::Mention { start, items, .. } => format!("{start}:{}", items.join(",")),
+            };
+            self.sync_menu_selection(key, c.len());
+        }
         let first = self.items.len().saturating_sub(self.shown);
         let hidden = first;
         let rows: Vec<AnyElement> = self.items[first..]
             .iter()
             .enumerate()
-            .map(|(i, item)| self.render_item(first + i, item, p, mono.clone(), cx))
+            .map(|(i, item)| {
+                let ix = first + i;
+                let el = self.render_item(ix, item, p, mono.clone(), cx);
+                anim::rise(div().w_full().child(el), format!("item-{ix}"), ix >= self.fresh_from, cx)
+            })
             .collect();
         let empty = self.items.is_empty();
 
         v_flex()
             .size_full()
-            .child(self.header(p))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.add_paths(paths.paths().to_vec(), window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.menu_move(-1, cx) {
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.menu_move(1, cx) {
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.shift && !action.secondary && this.accept_completion(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.accept_completion(window, cx) || this.take_first_suggestion(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.close_menus(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.paste_attachment(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.header(p, cx))
             .child(
                 div()
                     .id("transcript")
@@ -575,7 +779,7 @@ impl Render for ChatView {
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .child(v_flex().w_full().max_w(px(content_width)).mx_auto().px_6().pb_5().child(self.composer(p, cx))),
+                    .child(v_flex().w_full().max_w(px(content_width)).mx_auto().px_6().pb_5().child(self.composer(p, completion.as_ref(), cx))),
             )
     }
 }
