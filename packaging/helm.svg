@@ -1,8 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#0c0c0f"/>
-  <g fill="none" stroke="#a78bfa" stroke-width="7" stroke-linecap="round">
-    <circle cx="64" cy="64" r="34"/>
-    <circle cx="64" cy="64" r="9" fill="#a78bfa" stroke="none"/>
-    <path d="M64 15v28M64 85v28M15 64h28M85 64h28M29.4 29.4l19.8 19.8M78.8 78.8l19.8 19.8M98.6 29.4L78.8 49.2M49.2 78.8L29.4 98.6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a1727"/><stop offset="1" stop-color="#0a0a0d"/>
+    </linearGradient>
+    <linearGradient id="fg" gradientUnits="userSpaceOnUse" x1="50" y1="30" x2="206" y2="226">
+      <stop offset="0" stop-color="#d4c8ff"/><stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#bg)"/>
+  <g fill="none" stroke="url(#fg)">
+    <path d="M146.0 128.0L190.0 128.0 M140.7 140.7L171.8 171.8 M128.0 146.0L128.0 190.0 M115.3 140.7L84.2 171.8 M110.0 128.0L66.0 128.0 M115.3 115.3L84.2 84.2 M128.0 110.0L128.0 66.0 M140.7 115.3L171.8 84.2" stroke-width="16"/>
+    <path d="M218.0 128.0L226.0 128.0 M191.6 191.6L197.3 197.3 M128.0 218.0L128.0 226.0 M64.4 191.6L58.7 197.3 M38.0 128.0L30.0 128.0 M64.4 64.4L58.7 58.7 M128.0 38.0L128.0 30.0 M191.6 64.4L197.3 58.7" stroke-width="17" stroke-linecap="round"/>
+    <circle cx="128" cy="128" r="66" stroke-width="19"/>
   </g>
+  <circle cx="128" cy="128" r="30" fill="url(#fg)"/>
+  <circle cx="128" cy="128" r="11" fill="#0e0d13"/>
 </svg>

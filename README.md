@@ -1,4 +1,8 @@
-# Helm
+<p align="center">
+  <img src="docs/logo/helm-mark.svg" alt="Helm logo: a ship's wheel" width="120">
+</p>
+
+<h1 align="center">Helm</h1>
 
 Helm (the crate and binary are still called `omp-ui`) is a native desktop UI for [omp](https://omp.sh), built on [GPUI](https://gpui.rs) (via gpui-kit).
 It does not reimplement the agent: each conversation runs a real `omp --mode rpc-ui` process, so your
@@ -209,6 +213,12 @@ session history; `OMP_UI_PROMPT_LATER` sends a second message `OMP_UI_LATER_SECS
 - `src/form.rs`: renders the HTML form dialogs omp's `ask` tool sends, and builds the reply.
 - `src/workspace.rs`, `src/backdrop.rs`, `src/theme.rs`, `src/config.rs`: window, sidebar, look.
 - `vendor/omp-rpc`: the Rust client from the omp repo (`sdk/rust/omp-rpc`) plus an `rpc_ui` launch option.
+
+## Logo
+
+The logo is a ship's wheel in the app's accent gradient (`docs/logo/`): `helm-icon.svg` is the app icon on its dark tile
+(also installed as the launcher icon), `helm-mark.svg` is the wheel alone on a transparent background, and
+`social-preview.png` is the 1280x640 card for the repository.
 
 ## License
 
