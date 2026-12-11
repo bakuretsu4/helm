@@ -73,8 +73,9 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
   revealed as needed). **Ctrl+K** opens a command palette: app actions, any chat by title, any slash command.
 - A chat row's **⋯** (on hover) opens Chat: rename (written by omp), pin to the top of the sidebar, delete. Deleting
   stops the chat's omp process first, because omp rewrites its session file on exit.
-- **Dictate** (composer) records through omp's own speech-to-text and fills the composer. It needs `stt.enabled` in
-  omp's settings.
+- **Dictate** (composer) records through omp's own speech-to-text and fills the composer. It needs speech-to-text on: switch on
+  Dictation in Settings (Behaviour), which sets `stt.enabled` for chats started afterwards through the same overlay as
+  goals. The first use may download a speech model.
 - Long chats show the newest 60 messages and load older ones on request.
 
 ### Layout and menus
