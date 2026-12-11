@@ -2,7 +2,7 @@
 # Builds Helm from the checkout this file lives in (no download), so it packages exactly what you have.
 #   cd packaging/arch && makepkg -f      # then: sudo pacman -U helm-*.pkg.tar.zst
 pkgname=helm
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Desktop UI for the omp coding agent'
 arch=('x86_64')
