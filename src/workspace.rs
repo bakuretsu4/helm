@@ -111,6 +111,8 @@ pub struct Workspace {
     backdrop_ix: usize,
     expanded_groups: HashSet<String>,
     pins: std::collections::BTreeSet<String>,
+    /// Chats that finished working while another chat was in front; cleared when that chat is shown.
+    finished_unseen: HashSet<EntityId>,
     launch_cwd: PathBuf,
     ui_tx: smol::channel::Sender<UiRequest>,
     _ui_pump: Task<()>,
@@ -147,6 +149,7 @@ impl Workspace {
             chats: Vec::new(),
             active: 0,
             pins: crate::pins::load(),
+            finished_unseen: HashSet::new(),
             filter,
             backdrop,
             backdrop_ix: 0,
@@ -218,10 +221,13 @@ impl Workspace {
         // The sidebar's running dots follow each chat's working state; repaint only when it flips,
         // not for every streamed token.
         let mut was_working = false;
-        let watch = cx.observe(&chat, move |_, chat, cx| {
+        let watch = cx.observe(&chat, move |this, chat, cx| {
             let working = chat.read(cx).streaming;
             if working != was_working {
                 was_working = working;
+                if !working && this.chats.get(this.active) != Some(&chat) {
+                    this.finished_unseen.insert(chat.entity_id());
+                }
                 cx.notify();
                 if working {
                     // A brand-new chat's file appears just after its first prompt; list it while it runs.
@@ -236,6 +242,7 @@ impl Workspace {
         self._subs.push(watch);
         self.chats.push(chat);
         self.active = self.chats.len() - 1;
+        self.finished_unseen.remove(&self.chats[self.active].entity_id());
         let chat = self.chats[self.active].clone();
         chat.update(cx, |chat, cx| chat.focus_input(window, cx));
         cx.notify();
@@ -250,6 +257,7 @@ impl Workspace {
     fn open_session(&mut self, meta: SessionMeta, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.chats.iter().position(|c| c.read(cx).session_path.as_ref() == Some(&meta.path)) {
             self.active = ix;
+            self.finished_unseen.remove(&self.chats[ix].entity_id());
             let chat = self.chats[ix].clone();
             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
             cx.notify();
@@ -501,6 +509,13 @@ impl Workspace {
         let _ = window;
         let query = self.filter.read(cx).value().to_lowercase();
         let active_path = self.chats.get(self.active).and_then(|c| c.read(cx).session_path.clone());
+        let unseen: HashSet<PathBuf> = self
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| *i != self.active && self.finished_unseen.contains(&c.entity_id()))
+            .filter_map(|(_, c)| c.read(cx).session_path.clone())
+            .collect();
         let live: HashSet<PathBuf> = self
             .chats
             .iter()
@@ -608,6 +623,7 @@ impl Workspace {
                             .children(metas.iter().take(shown).map(|meta| {
                                 let is_active = active_path.as_ref() == Some(&meta.path);
                                 let is_live = live.contains(&meta.path);
+                                let is_unseen = !is_live && unseen.contains(&meta.path);
                                 let m = (*meta).clone();
                                 let manage = (*meta).clone();
                                 let group = SharedString::from(format!("row-{}", meta.id));
@@ -632,6 +648,7 @@ impl Workspace {
                                             .when(is_live, |d| {
                                                 d.child(crate::anim::pulse(div().size(px(7.)).flex_shrink_0().rounded_full().bg(p.accent), format!("live-{}", meta.id), cx))
                                             })
+                                            .when(is_unseen, |d| d.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(p.ok)))
                                             .child(div().flex_1().min_w_0().truncate().text_sm().text_color(if is_active { p.text } else { p.muted }).child(meta.title.clone()))
                                             .child(div().text_xs().text_color(p.muted).child(sessions::relative_time(meta.updated)))
                                             .on_click(cx.listener(move |this, _, window, cx| this.open_session(m.clone(), window, cx))),
