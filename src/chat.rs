@@ -18,10 +18,11 @@ use std::{
 extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonRounded, ButtonVariants as _},
     h_flex,
     input::{Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Paste, Textarea, TextareaState},
     text::{TextView, TextViewState},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::*;

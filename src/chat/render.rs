@@ -686,11 +686,11 @@ impl ChatView {
 
     /// The microphone: idle, waiting for omp, recording (red), or transcribing.
     fn mic_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("mic").small().on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx)));
+        let button = Button::new("mic").large().on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx)));
         match self.voice_state() {
-            voice::VoiceState::Idle => button.ghost().icon(Icon::new(IconName::Mic).size_5()),
-            voice::VoiceState::Busy => button.ghost().icon(Icon::new(IconName::LoaderCircle).size_5()),
-            voice::VoiceState::Recording => button.danger().icon(Icon::new(IconName::Mic).size_5()),
+            voice::VoiceState::Idle => button.ghost().icon(Icon::new(IconName::Mic).size_6()),
+            voice::VoiceState::Busy => button.ghost().icon(Icon::new(IconName::LoaderCircle).size_6()),
+            voice::VoiceState::Recording => button.danger().icon(Icon::new(IconName::Mic).size_6()),
         }
         .into_any_element()
     }
@@ -703,7 +703,7 @@ impl ChatView {
             .and_then(|s| s.thinking_level)
             .map(|l| format!("{l:?}"))
             .unwrap_or_else(|| "Thinking".into());
-        let ctx = self.state.as_ref().and_then(|s| s.context_usage.as_ref()).map(|c| format!("ctx {:.0}%", c.percent));
+        let ctx = self.state.as_ref().and_then(|s| s.context_usage.as_ref()).map(|c| (c.percent as f32 / 100.0, format!("Context {:.0}% full ({} of {} tokens)", c.percent, c.tokens, c.context_window)));
         let queued = self.queue.0.len() + self.queue.1.len();
         v_flex()
             .w_full()
@@ -718,7 +718,9 @@ impl ChatView {
                 v_flex()
                     .w_full()
                     .px_3()
-                    .py_2()
+                    .py_2p5()
+                    .min_h(px(60.))
+                    .justify_center()
                     .gap_1()
                     .rounded_2xl()
                     .border_1()
@@ -728,17 +730,17 @@ impl ChatView {
                     .child(
                         h_flex()
                             .w_full()
-                            .gap_1()
-                            .items_end()
-                            .child(Button::new("plus").ghost().small().icon(Icon::new(IconName::Plus).size_5()).on_click(cx.listener(|this, _, window, cx| this.toggle_menu(false, window, cx))))
+                            .gap_2()
+                            .items_center()
+                            .child(Button::new("plus").ghost().large().icon(Icon::new(IconName::Plus).size_6()).on_click(cx.listener(|this, _, window, cx| this.toggle_menu(false, window, cx))))
                             .child(div().flex_1().min_w_0().child(Textarea::new(&self.input).appearance(false)))
                             .child(self.mic_button(cx))
                             .child(if streaming {
-                                Button::new("stop").small().danger().icon(Icon::new(IconName::Square).size_4()).on_click(cx.listener(|this, _, _, cx| this.abort(cx))).into_any_element()
+                                Button::new("stop").danger().rounded(ButtonRounded::Size(px(18.))).icon(Icon::new(IconName::Square).size_4()).on_click(cx.listener(|this, _, _, cx| this.abort(cx))).into_any_element()
                             } else {
                                 Button::new("send")
-                                    .small()
                                     .primary()
+                                    .rounded(ButtonRounded::Size(px(18.)))
                                     .icon(Icon::new(IconName::ArrowUp).size_5())
                                     .on_click(cx.listener(|this, _, window, cx| this.submit(StreamingBehavior::Steer, window, cx)))
                                     .into_any_element()
@@ -763,7 +765,6 @@ impl ChatView {
                     )
                     .child(div().flex_1())
                     .when(queued > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{queued} queued"))))
-                    .when_some(ctx, |d, ctx| d.child(div().text_xs().text_color(p.muted).child(ctx)))
                     .child(
                         Button::new("model-chip")
                             .ghost()
@@ -773,7 +774,17 @@ impl ChatView {
                     )
                     .child(Button::new("think-chip").ghost().xsmall().label(thinking).on_click(cx.listener(|this, _, _, cx| {
                         this.call_bg(CycleThinkingLevelCommand {}, cx, |this, _, cx| this.refresh_state(cx));
-                    }))),
+                    })))
+                    .when_some(ctx, |d, (fraction, tip)| {
+                        let color = if fraction > 0.85 { p.danger } else { p.accent };
+                        d.child(
+                            div()
+                                .id("ctx-ring")
+                                .px_1()
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .child(crate::ring::ring(fraction, color, p.border, px(16.))),
+                        )
+                    }),
             )
             .into_any_element()
     }

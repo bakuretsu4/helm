@@ -18,6 +18,7 @@ mod library;
 mod manage;
 mod palette;
 mod pins;
+mod ring;
 mod model;
 mod sessions;
 mod subagents;
