@@ -12,7 +12,10 @@ pub fn accent_for(accent: Hsla, light: bool) -> Hsla {
 
 /// Black or white, whichever reads on `fill`.
 pub fn on_color(fill: Hsla) -> Hsla {
-    if fill.l > 0.6 { hex(0x0c0c0f, 1.0) } else { hex(0xffffff, 1.0) }
+    // HSL lightness misjudges saturated yellows and greens; weigh the channels the way the eye does.
+    let c: Rgba = fill.into();
+    let luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if luminance > 0.45 { hex(0x0c0c0f, 1.0) } else { hex(0xffffff, 1.0) }
 }
 
 /// App colours derived from the config. Components read this directly; the

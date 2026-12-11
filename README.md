@@ -106,6 +106,17 @@ Ctrl+N new chat, Ctrl+W close chat, Ctrl+Tab / Ctrl+Shift+Tab next / previous op
 Ctrl+K commands, Ctrl+F find, Escape closes the top sheet or menu, Up in an empty composer edits your last message
 (the hover button on a message is **Edit**).
 
+### Branches
+
+Editing an earlier message (the hover **Edit** button or Up in an empty composer) or switching back leaves the old path in
+the session file. Ctrl+K, "Switch branch" lists every path through the chat with its last user message; **Switch**
+continues the conversation from there (omp's `navigate_tree`). It is only offered while the agent is idle.
+
+### Light themes
+
+With a light background the accent, success and error colours are darkened so text in them stays readable, and the
+accent button gets a dark or white label as needed. Pick "Paper" under Settings, Theme, to try it.
+
 ### Tests
 
 `cargo test` runs the unit and view tests. `scripts/smoke.sh` runs the real window in the isolated virtual session,
