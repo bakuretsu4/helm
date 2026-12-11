@@ -12,7 +12,7 @@ fn duration(seconds: f64) -> String {
     }
 }
 
-fn tokens(n: i64) -> String {
+pub(super) fn tokens(n: i64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
         n if n >= 1_000 => format!("{:.1}k", n as f64 / 1e3),

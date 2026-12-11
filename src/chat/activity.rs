@@ -59,6 +59,35 @@ impl ChatView {
         running + open_todos + usize::from(self.goal_active())
     }
 
+    pub(super) fn refresh_stats(&mut self, cx: &mut Context<Self>) {
+        self.call_bg(GetSessionStatsCommand {}, cx, |this, result, cx| {
+            if let Ok(stats) = result {
+                this.stats = Some(stats);
+                cx.notify();
+            }
+        });
+    }
+
+    fn usage_section(&self, p: Palette) -> Option<AnyElement> {
+        let stats = self.stats.as_ref().filter(|s| s.total_messages > 0)?;
+        let line = |label: &str, value: String| {
+            h_flex().justify_between().gap_2().child(div().text_sm().text_color(p.muted).child(label.to_owned())).child(div().text_sm().text_color(p.text).child(value))
+        };
+        let t = &stats.tokens;
+        Some(
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child("USAGE"))
+                .child(line("Cost", format!("${:.4}", stats.cost)))
+                .child(line("Messages", format!("{} sent · {} replies", stats.user_messages, stats.assistant_messages)))
+                .child(line("Tool calls", stats.tool_calls.to_string()))
+                .child(line("Tokens", format!("{} in · {} out", goal::tokens(t.input), goal::tokens(t.output))))
+                .child(line("Cache", format!("{} read · {} written", goal::tokens(t.cache_read), goal::tokens(t.cache_write))))
+                .when_some(stats.context_usage.as_ref(), |d, c| d.child(line("Context", format!("{} of {} ({:.0}%)", goal::tokens(c.tokens), goal::tokens(c.context_window), c.percent))))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn cancel_subagent(&mut self, id: String, cx: &mut Context<Self>) {
         self.call_bg(CancelSubagentCommand { subagent_id: id }, cx, |_, _, _| {});
     }
@@ -211,7 +240,8 @@ impl ChatView {
                         d.child(div().text_sm().text_color(p.muted).child("Todo lists and subagents appear here while the agent works."))
                     })
                     .when(!phases.is_empty(), |d| d.child(todos))
-                    .when(!self.subagents.is_empty(), |d| d.child(agents)),
+                    .when(!self.subagents.is_empty(), |d| d.child(agents))
+                    .children(self.usage_section(p)),
             )
             .when_some(steering, |d, a| {
                 d.child(

@@ -93,6 +93,13 @@ impl Workspace {
         if let Some(meta) = std::env::var_os("OMP_UI_OPEN").and_then(|p| sessions::read_head(std::path::Path::new(&p))) {
             this.open_session(meta, window, cx);
         }
+        if std::env::var_os("OMP_UI_LIBRARY").is_some() {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.open_library(window, cx));
+            })
+            .detach();
+        }
         if std::env::var_os("OMP_UI_SETTINGS").is_some() {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
@@ -163,6 +170,15 @@ impl Workspace {
         let ui_tx = self.ui_tx.clone();
         let chat = cx.new(|cx| ChatView::new(cwd, Some(meta), ui_tx, window, cx));
         self.adopt(chat, window, cx);
+    }
+
+    pub fn active_chat(&self) -> Option<Entity<ChatView>> {
+        self.chats.get(self.active).cloned()
+    }
+
+    pub fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| crate::library::open(this, window, cx));
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,11 +399,22 @@ impl Workspace {
                     .border_t_1()
                     .border_color(p.border)
                     .child(
-                        Button::new("open-settings")
-                            .ghost()
-                            .small()
-                            .label("Settings")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("open-settings")
+                                    .ghost()
+                                    .small()
+                                    .label("Settings")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                            )
+                            .child(
+                                Button::new("open-library")
+                                    .ghost()
+                                    .small()
+                                    .label("Connections")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx))),
+                            ),
                     )
                     .child(div().text_xs().text_color(p.muted).child("Ctrl+,")),
             )

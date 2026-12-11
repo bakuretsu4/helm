@@ -12,7 +12,7 @@ pub enum AgentMsg {
     Closed,
 }
 
-pub fn start(cwd: PathBuf, resume: Option<PathBuf>, tools: Vec<HostTool>, tx: smol::channel::Sender<AgentMsg>) {
+pub fn start(cwd: PathBuf, resume: Option<PathBuf>, approval_mode: String, tools: Vec<HostTool>, tx: smol::channel::Sender<AgentMsg>) {
     thread::spawn(move || {
         let mut options = LaunchOptions {
             rpc_ui: true,
@@ -23,6 +23,9 @@ pub fn start(cwd: PathBuf, resume: Option<PathBuf>, tools: Vec<HostTool>, tx: sm
         };
         if let Some(path) = resume {
             options.extra_args = vec!["--resume".into(), path.into_os_string()];
+        }
+        if !approval_mode.is_empty() {
+            options.extra_args.extend(["--approval-mode".into(), approval_mode.into()]);
         }
         if let Some(overlay) = settings_overlay() {
             options.extra_args.extend(["--config".into(), overlay.into_os_string()]);

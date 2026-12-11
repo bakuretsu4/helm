@@ -10,6 +10,7 @@ mod config;
 mod diff;
 mod files;
 mod form;
+mod library;
 mod model;
 mod sessions;
 mod subagents;

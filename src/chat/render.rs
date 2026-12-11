@@ -46,6 +46,9 @@ impl ChatView {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.activity_open = !this.activity_open;
                         this.activity_touched = true;
+                        if this.activity_open {
+                            this.refresh_stats(cx);
+                        }
                         cx.notify();
                     })),
             )

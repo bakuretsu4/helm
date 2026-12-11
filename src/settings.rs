@@ -114,6 +114,20 @@ fn apply_background_preset(config: &mut Config, value: &str) {
     }
 }
 
+const OMP_DEFAULT: &str = "Use omp's own setting";
+
+fn approval_labels() -> Vec<SharedString> {
+    std::iter::once(OMP_DEFAULT).chain(crate::config::APPROVAL_MODES.iter().map(|(_, label)| *label)).map(SharedString::from).collect()
+}
+
+fn approval_index(mode: &str) -> usize {
+    crate::config::APPROVAL_MODES.iter().position(|(value, _)| *value == mode).map_or(0, |i| i + 1)
+}
+
+fn approval_value(label: &str) -> String {
+    crate::config::APPROVAL_MODES.iter().find(|(_, l)| *l == label).map(|(v, _)| (*v).to_owned()).unwrap_or_default()
+}
+
 /// Recap delay choices: the presets, plus the stored value when it is not one of them.
 fn delay_options(current: u32) -> Vec<u32> {
     let mut options = DELAY_PRESETS.to_vec();
@@ -507,6 +521,7 @@ pub struct SettingsView {
     delay_select: Entity<SelectState<Vec<SharedString>>>,
     delay_options: Vec<u32>,
     applied_delay: u32,
+    approval_select: Entity<SelectState<Vec<SharedString>>>,
     config_path: Entity<InputState>,
     remembered: Remembered,
     /// Backdrop kind whose controls are shown. Differs from the stored kind while the user is
@@ -573,6 +588,19 @@ impl SettingsView {
             }
         }));
 
+        let approval_labels = approval_labels();
+        let approval_select = cx.new(|cx| {
+            let at = approval_index(&config.approval_mode);
+            SelectState::new(approval_labels, Some(IndexPath::default().row(at)), window, cx)
+        });
+        subs.push(cx.subscribe_in(&approval_select, window, |this, _, event: &SelectEvent<Vec<SharedString>>, _, cx| {
+            let SelectEvent::Confirm(value) = event;
+            if let Some(value) = value {
+                let mode = approval_value(value);
+                this.edit(cx, move |config, _| config.approval_mode = mode);
+            }
+        }));
+
         let config_path = cx.new(|cx| InputState::new(window, cx).default_value(Config::path().display().to_string()));
         subs.push(cx.observe_in(&workspace, window, |this, _, window, cx| this.sync(window, cx, false)));
 
@@ -584,6 +612,7 @@ impl SettingsView {
             source_select,
             delay_select,
             applied_delay: config.recap_idle_seconds,
+            approval_select,
             delay_options,
             config_path,
             remembered,
@@ -1015,6 +1044,8 @@ impl SettingsView {
 
     fn behaviour_section(&self, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
         section("Behaviour", p)
+            .child(row("Tool approval", p).child(div().w(px(260.)).child(Select::new(&self.approval_select).small().accessibility_label("Tool approval mode"))))
+            .child(note("Applies to chats started from now on; a running chat keeps its mode. Prompts appear in the chat.", p))
             .child(self.switch_row("sw-animations", "Animations", "Fade and slide transitions", config.animations, p, cx, |c, v| c.animations = v))
             .child(self.switch_row("sw-recap", "Recap", "A short summary of where things stand after the chat goes idle", config.recap, p, cx, |c, v| c.recap = v))
             .child(row("Recap after", p).child(div().w(px(150.)).child(Select::new(&self.delay_select).small().disabled(!config.recap).accessibility_label("Recap idle delay"))))
@@ -1112,7 +1143,7 @@ impl Render for SettingsView {
 mod tests {
     // No `use super::*`: gpui-kit's glob exports a `test` macro that would shadow `#[test]`.
     use super::{
-        ACCENT_SWATCHES, BACKGROUND_SWATCHES, Kind, Remembered, SliderId, TextId, apply_background_preset, apply_text, delay_label, delay_options,
+        ACCENT_SWATCHES, OMP_DEFAULT, approval_index, approval_labels, approval_value, BACKGROUND_SWATCHES, Kind, Remembered, SliderId, TextId, apply_background_preset, apply_text, delay_label, delay_options,
         is_light, low_contrast, normalize_hex, optional_text, same_hex, source_index, source_items, text_value,
     };
     use crate::config::{BUILTIN_ASCII, Backdrop, Config, parse_hex};
@@ -1255,6 +1286,17 @@ mod tests {
         assert_eq!(source_index("/x/y.txt", false), BUILTIN_ASCII.len());
         assert_eq!(source_items().len(), BUILTIN_ASCII.len() + 1);
         assert_eq!(source_items().last().unwrap().as_ref(), "File...");
+    }
+
+    #[test]
+    fn approval_choices_round_trip() {
+        assert_eq!(approval_index(""), 0);
+        for (i, (value, label)) in crate::config::APPROVAL_MODES.iter().enumerate() {
+            assert_eq!(approval_index(value), i + 1);
+            assert_eq!(approval_value(label), *value);
+            assert_eq!(approval_labels()[i + 1].as_ref(), *label);
+        }
+        assert_eq!(approval_value(OMP_DEFAULT), "");
     }
 
     #[test]

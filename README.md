@@ -55,6 +55,18 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
 - `/btw <question>` asks omp something on the side. The answer streams into a card in the transcript and never
   enters the conversation. Plan mode has no state over RPC, so it stays the `/plan` slash command.
 
+### Connections, usage and approvals
+
+- **Connections** (sidebar, next to Settings): sign in to and out of omp's providers (the browser opens; any code
+  prompt appears in the chat), enable or disable MCP servers (sends omp's own `/mcp enable|disable`), and insert a
+  skill command into the composer. MCP servers are listed from `mcp.json` files by name, transport and host only;
+  headers, arguments and environment are never read.
+- **Usage** at the bottom of the Activity panel: cost, messages, tool calls, tokens, cache and context from omp's
+  session stats.
+- **Tool approval** (Settings, Behaviour) sets omp's `--approval-mode` for chats started afterwards: ask for writes and
+  commands, ask and remember, ask for commands only, or never ask. Prompts appear in the chat. The default keeps
+  whatever omp's own config says.
+
 ### Settings
 
 The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour
@@ -100,7 +112,7 @@ missing file, unknown key) are rejected with a message so the agent can retry.
 
 `OMP_UI_OPEN=<session.jsonl>` opens a session at startup; `OMP_UI_PROMPT='...'` sends a prompt in the
 first chat; `OMP_UI_DRAFT='...'` / `OMP_UI_ATTACH=<image>` fill the composer; `OMP_UI_SETTINGS=1` opens the
-settings sheet; `OMP_UI_EXPAND=1` expands every tool card; `OMP_UI_NO_SESSION=1` keeps scripted runs out of your
+settings sheet; `OMP_UI_EXPAND=1` expands every tool card; `OMP_UI_LIBRARY=1` opens Connections; `OMP_UI_NO_SESSION=1` keeps scripted runs out of your
 session history; `OMP_UI_PROMPT_LATER` sends a second message `OMP_UI_LATER_SECS` seconds after start. `scripts/headless-shot.sh OUT.png [wait] [WxH]` runs the app in an isolated virtual KWin session
 (own D-Bus, throwaway config) and saves a screenshot.
 

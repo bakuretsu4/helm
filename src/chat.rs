@@ -125,6 +125,7 @@ pub struct ChatView {
     goal_input: Entity<InputState>,
     /// A goal typed before omp was running (resumed chats launch it lazily).
     pending_goal: Option<String>,
+    stats: Option<SessionStats>,
     pending_side: Option<String>,
     /// Leading steering messages the agent already took; they can no longer be taken back.
     queue_live: usize,
@@ -233,6 +234,7 @@ impl ChatView {
             steer_input,
             goal_input,
             pending_goal: None,
+            stats: None,
             pending_side: None,
             queue_live: 0,
             attachments: Vec::new(),
@@ -286,12 +288,12 @@ impl ChatView {
 
     // ---- process lifecycle -------------------------------------------------
 
-    fn start(&mut self, _cx: &mut Context<Self>) {
+    fn start(&mut self, cx: &mut Context<Self>) {
         if self.client.is_some() || self.starting {
             return;
         }
         self.starting = true;
-        agent::start(self.cwd.clone(), self.session_path.clone(), crate::ui_tools::tools(self.ui_tx.clone()), self.tx.clone());
+        agent::start(self.cwd.clone(), self.session_path.clone(), cx.global::<Config>().approval_mode.clone(), crate::ui_tools::tools(self.ui_tx.clone()), self.tx.clone());
     }
 
     fn on_agent(&mut self, msg: AgentMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -348,6 +350,9 @@ impl ChatView {
                     }
                     this.state = Some(state);
                     this.maybe_open_activity();
+                    if this.activity_open {
+                        this.refresh_stats(cx);
+                    }
                     if first && this.session_path.is_some() {
                         cx.emit(ChatEvent::SessionChanged);
                     }
@@ -807,6 +812,7 @@ impl ChatView {
                 self.dialogs.retain(|d| d.id() != c.target_id);
             }
             ExtensionUiRequest::Notify(n) => self.push_notice(n.message, false, cx),
+            ExtensionUiRequest::OpenUrl(r) => cx.open_url(&r.url),
             _ => {}
         }
     }
@@ -879,5 +885,50 @@ fn result_text(result: &Value) -> String {
         Value::String(s) => cap(s),
         Value::Null => String::new(),
         other => cap(&serde_json::to_string_pretty(other).unwrap_or_default()),
+    }
+}
+
+/// What the Connections sheet needs from a chat.
+impl ChatView {
+    /// Launches omp if this chat has no process yet.
+    pub fn ensure_started(&mut self, cx: &mut Context<Self>) {
+        self.start(cx);
+    }
+
+    pub fn client(&self) -> Option<Arc<Client>> {
+        self.client.clone()
+    }
+
+    /// Skills omp offers as slash commands: (command name, description).
+    pub fn skills(&self) -> Vec<(String, String)> {
+        self.commands
+            .iter()
+            .filter(|c| matches!(c.source, SlashCommandSource::Skill))
+            .map(|c| (c.name.clone(), c.description.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.cwd
+    }
+
+    /// Starts an OAuth login for `provider`. The browser opens, and any prompt omp raises
+    /// appears in this chat.
+    pub fn login(&mut self, provider: String, name: String, cx: &mut Context<Self>) {
+        self.push_notice(format!("Signing in to {name}… finish in the browser; omp may ask for a code here."), false, cx);
+        self.call_bg(LoginCommand { provider_id: provider }, cx, move |this, result, cx| match result {
+            Ok(_) => this.push_notice(format!("Signed in to {name}."), false, cx),
+            Err(error) => this.push_notice(format!("Sign-in to {name} failed: {error}"), true, cx),
+        });
+    }
+
+    /// Puts `text` in the composer (replacing a draft) and focuses it.
+    pub fn set_draft(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let end = text.len();
+        self.input.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.set_selections(vec![(end..end, false)], cx);
+        });
+        self.focus_input(window, cx);
     }
 }

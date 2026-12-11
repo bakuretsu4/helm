@@ -88,7 +88,18 @@ pub struct Config {
     pub autocomplete: bool,
     /// Model (or omp role) for recaps and suggestions, e.g. `smol` or `anthropic/claude-haiku-5-5`.
     pub helper_model: String,
+    /// omp's `--approval-mode` for chats started from now on: `always-ask`, `always-ask-cached`, `write` or
+    /// `yolo`. Empty keeps whatever omp's own config says.
+    pub approval_mode: String,
 }
+
+/// Values `approval_mode` accepts besides the empty "use omp's setting".
+pub const APPROVAL_MODES: [(&str, &str); 4] = [
+    ("always-ask", "Ask before writes and commands"),
+    ("always-ask-cached", "Ask, and remember grants"),
+    ("write", "Ask before commands only"),
+    ("yolo", "Never ask"),
+];
 
 impl Default for Config {
     fn default() -> Self {
@@ -110,6 +121,7 @@ impl Default for Config {
             suggestions: true,
             autocomplete: true,
             helper_model: "smol".into(),
+            approval_mode: String::new(),
         }
     }
 }
@@ -185,6 +197,9 @@ impl Config {
         range("recap_idle_seconds", self.recap_idle_seconds as f32, 10.0, 3600.0)?;
         if self.helper_model.trim().is_empty() {
             return Err("`helper_model` must not be empty".into());
+        }
+        if !self.approval_mode.is_empty() && !APPROVAL_MODES.iter().any(|(value, _)| *value == self.approval_mode) {
+            return Err(format!("`approval_mode` must be empty or one of: {}", APPROVAL_MODES.map(|(v, _)| v).join(", ")));
         }
         match &self.backdrop {
             Backdrop::None => {}
