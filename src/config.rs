@@ -93,6 +93,8 @@ pub struct Config {
     /// omp's `--approval-mode` for chats started from now on: `always-ask`, `always-ask-cached`, `write` or
     /// `yolo`. Empty keeps whatever omp's own config says.
     pub approval_mode: String,
+    /// Turns on omp's speech-to-text (`stt.enabled`) for chats started from now on, which the Dictate button needs.
+    pub dictation: bool,
 }
 
 /// Values `approval_mode` accepts besides the empty "use omp's setting".
@@ -125,6 +127,7 @@ impl Default for Config {
             autocomplete: true,
             helper_model: "smol".into(),
             approval_mode: String::new(),
+            dictation: false,
         }
     }
 }

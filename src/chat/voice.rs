@@ -105,7 +105,12 @@ impl ChatView {
         }
         self.voice = Voice::Idle;
         if let Some(error) = error {
-            self.push_notice(format!("Dictation: {error}"), true, cx);
+            let message = if error.contains("stt.enabled") {
+                "Dictation is off. Turn on Dictation in Settings (Behaviour), then start a new chat; omp reads it at launch.".to_owned()
+            } else {
+                format!("Dictation: {error}")
+            };
+            self.push_notice(message, true, cx);
         }
         let draft = match text {
             Some(text) => compose(&self.voice_base, &text),

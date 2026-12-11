@@ -1052,6 +1052,7 @@ impl SettingsView {
         section("Behaviour", p)
             .child(row("Tool approval", p).child(div().w(px(260.)).child(Select::new(&self.approval_select).small().accessibility_label("Tool approval mode"))))
             .child(note("Applies to chats started from now on; a running chat keeps its mode. Prompts appear in the chat.", p))
+            .child(self.switch_row("sw-dictation", "Dictation", "Speech-to-text for the Dictate button; applies to chats started afterwards", config.dictation, p, cx, |c, v| c.dictation = v))
             .child(self.switch_row("sw-animations", "Animations", "Fade and slide transitions", config.animations, p, cx, |c, v| c.animations = v))
             .child(self.switch_row("sw-recap", "Recap", "A short summary of where things stand after the chat goes idle", config.recap, p, cx, |c, v| c.recap = v))
             .child(row("Recap after", p).child(div().w(px(150.)).child(Select::new(&self.delay_select).small().disabled(!config.recap).accessibility_label("Recap idle delay"))))

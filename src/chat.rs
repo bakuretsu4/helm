@@ -326,7 +326,7 @@ impl ChatView {
             return;
         }
         self.starting = true;
-        agent::start(self.cwd.clone(), self.session_path.clone(), cx.global::<Config>().approval_mode.clone(), crate::ui_tools::tools(self.ui_tx.clone()), self.tx.clone());
+        agent::start(self.cwd.clone(), self.session_path.clone(), cx.global::<Config>().approval_mode.clone(), cx.global::<Config>().dictation, crate::ui_tools::tools(self.ui_tx.clone()), self.tx.clone());
     }
 
     fn on_agent(&mut self, msg: AgentMsg, window: &mut Window, cx: &mut Context<Self>) {

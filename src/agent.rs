@@ -12,7 +12,7 @@ pub enum AgentMsg {
     Closed,
 }
 
-pub fn start(cwd: PathBuf, resume: Option<PathBuf>, approval_mode: String, tools: Vec<HostTool>, tx: smol::channel::Sender<AgentMsg>) {
+pub fn start(cwd: PathBuf, resume: Option<PathBuf>, approval_mode: String, dictation: bool, tools: Vec<HostTool>, tx: smol::channel::Sender<AgentMsg>) {
     thread::spawn(move || {
         let mut options = LaunchOptions {
             rpc_ui: true,
@@ -27,7 +27,7 @@ pub fn start(cwd: PathBuf, resume: Option<PathBuf>, approval_mode: String, tools
         if !approval_mode.is_empty() {
             options.extra_args.extend(["--approval-mode".into(), approval_mode.into()]);
         }
-        if let Some(overlay) = settings_overlay() {
+        if let Some(overlay) = settings_overlay(dictation) {
             options.extra_args.extend(["--config".into(), overlay.into_os_string()]);
         }
         let mut process = options.process();
@@ -51,14 +51,36 @@ pub fn start(cwd: PathBuf, resume: Option<PathBuf>, approval_mode: String, tools
     });
 }
 
+fn overlay_text(dictation: bool) -> String {
+    let mut text = String::from("goal:\n  continuationModes:\n    - interactive\n    - rpc\n");
+    if dictation {
+        text.push_str("stt:\n  enabled: true\n");
+    }
+    text
+}
+
 /// Settings omp-ui needs on top of the user's own, passed with `--config` so their config.yml is untouched:
 /// goals keep going between turns when driven over RPC.
-fn settings_overlay() -> Option<PathBuf> {
-    const OVERLAY: &str = "goal:\n  continuationModes:\n    - interactive\n    - rpc\n";
+fn settings_overlay(dictation: bool) -> Option<PathBuf> {
+    let overlay = overlay_text(dictation);
+    let overlay = overlay.as_str();
     let path = crate::config::Config::path().with_file_name("omp-overlay.yml");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(OVERLAY) {
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(overlay) {
         std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, OVERLAY).ok()?;
+        std::fs::write(&path, overlay).ok()?;
     }
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overlay_text;
+
+    #[test]
+    fn dictation_is_only_switched_on_when_asked_for() {
+        assert!(!overlay_text(false).contains("stt"));
+        let on = overlay_text(true);
+        assert!(on.contains("stt:\n  enabled: true"));
+        assert!(on.contains("continuationModes"), "goal settings stay");
+    }
 }
