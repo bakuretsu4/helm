@@ -706,7 +706,8 @@ impl Workspace {
             .filter_map(|chat| {
                 let chat = chat.read(cx);
                 let path = chat.session_path.clone()?;
-                if self.sessions.iter().any(|s| s.path == path) {
+                // A chat nobody has written in yet has no file and no row; omp names its session file early.
+                if chat.is_blank() || self.sessions.iter().any(|s| s.path == path) {
                     return None;
                 }
                 Some(SessionMeta { id: format!("open-{}", path.display()), cwd: chat.cwd.to_string_lossy().into_owned(), title: chat.title.clone(), updated: std::time::SystemTime::now(), path })
@@ -894,6 +895,17 @@ impl Render for Workspace {
         let p = *cx.global::<Palette>();
         let sidebar = self.sidebar(p, window, cx);
         let main = self.chats.get(self.active).cloned();
+        // Closing a dialog or sheet can leave nothing focused, and then no shortcut works. Give the focus back to
+        // the chat once nothing is open any more.
+        if window.focused(cx).is_none() && !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
+            if let Some(chat) = main.clone() {
+                window.defer(cx, move |window, cx| {
+                    if window.focused(cx).is_none() {
+                        chat.update(cx, |c, cx| c.focus_input(window, cx));
+                    }
+                });
+            }
+        }
         div()
             .size_full()
             .relative()

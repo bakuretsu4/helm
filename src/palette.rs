@@ -51,9 +51,12 @@ pub fn filter<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
 pub fn open(workspace: Entity<Workspace>, entries: Vec<Entry>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| PaletteView::new(workspace, entries, window, cx));
     let focus = view.read(cx).query.clone();
+    // The builder runs again whenever the dialog layer is rebuilt, including while it fades out; focus the box
+    // only the first time, or closing it would pull the focus back into a dialog that is going away.
+    let first = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
-        let handle = focus.read(cx).focus_handle(cx);
-        if !handle.is_focused(window) {
+        if first.replace(false) {
+            let handle = focus.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
         dialog.title("Commands").w(px(560.)).child(view.clone())

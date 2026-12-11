@@ -23,12 +23,16 @@ impl Completion {
 impl ChatView {
     /// Scripted-run hook (`OMP_UI_DRAFT`, `OMP_UI_ATTACH`): fill the composer as if the user had typed.
     pub fn preload(&mut self, draft: Option<String>, attach: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if std::env::var_os("OMP_UI_EXPAND").is_some() {
+        if let Some(which) = std::env::var_os("OMP_UI_EXPAND") {
+            // `1` expands every tool card; anything else is a comma-separated list of tool names.
+            let which = which.to_string_lossy().into_owned();
             for item in &self.items {
                 if let VItem::Assistant { blocks } = item {
                     for block in blocks {
                         if let VBlock::Tool(tool) = block {
-                            self.expanded.insert(format!("tool-{}", tool.id));
+                            if which == "1" || which.split(',').any(|n| n == tool.name) {
+                                self.expanded.insert(format!("tool-{}", tool.id));
+                            }
                         }
                     }
                 }

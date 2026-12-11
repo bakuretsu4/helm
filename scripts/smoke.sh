@@ -83,6 +83,21 @@ composer "$tmp/sw_a.png" a; composer "$tmp/sw_b.png" b; composer "$tmp/sw_c.png"
 check switch "second chat shows an empty composer" "! same $tmp/a.composer.png $tmp/c.composer.png"
 check switch "Alt+1 brings the first chat's draft back" "same $tmp/b.composer.png $tmp/c.composer.png"
 
+# 5b. Shortcuts keep working after a dialog is closed with Escape: Ctrl+K, Escape, Ctrl+K must look like a single Ctrl+K.
+cp "$tmp/esc_open.config" "$tmp/pal_once.config"; cp "$tmp/esc_open.config" "$tmp/pal_twice.config"
+run pal_once 'wait 2
+key ctrl-k
+wait 1' 6
+run pal_twice 'wait 2
+key ctrl-k
+wait 1
+key escape
+wait 1
+key ctrl-k
+wait 1' 8
+magick "$tmp/pal_once.png" -crop 560x140+420+190 +repage "$tmp/once.pal.png"; magick "$tmp/pal_twice.png" -crop 560x140+420+190 +repage "$tmp/twice.pal.png"
+check focus "palette reopens after being closed with Escape" "same $tmp/once.pal.png $tmp/twice.pal.png"
+
 # 6. Window size and open chats come back. Seed a state file with a 1000x700 window and one saved chat; the chat
 #    must show up (its title is in the header, so the picture differs from an unseeded run) and the next saved state
 #    must still hold both.

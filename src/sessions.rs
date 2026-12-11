@@ -24,6 +24,10 @@ pub struct SessionMeta {
 }
 
 pub fn sessions_root() -> PathBuf {
+    // Lists sessions from somewhere else without touching omp's own configuration (screenshots, demos).
+    if let Some(dir) = std::env::var_os("OMP_UI_SESSIONS_DIR") {
+        return PathBuf::from(dir);
+    }
     std::env::var_os("OMP_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".omp/agent"))

@@ -5,6 +5,20 @@ It does not reimplement the agent: each conversation runs a real `omp --mode rpc
 sessions, skills, MCP servers, settings and logins are exactly the ones you use in the terminal.
 Sessions are read from `~/.omp/agent/sessions` and show up in the sidebar grouped by project.
 
+<p align="center">
+  <img src="docs/screenshots/chat-dark.png" alt="A chat with an edit diff, in the dark theme" width="49%">
+  <img src="docs/screenshots/chat-light.png" alt="The same chat on the light Paper background" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/activity.png" alt="Activity panel with a todo list, a running subagent and usage" width="49%">
+  <img src="docs/screenshots/settings.png" alt="Settings sheet with per-category reset" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/palette.png" alt="Command palette" width="49%">
+</p>
+
+*The screenshots use made-up projects and chats; the Activity panel is a real agent run.*
+
 ## Install
 
 Helm needs [omp](https://omp.sh) on your PATH. Pick one:
@@ -179,7 +193,7 @@ missing file, unknown key) are rejected with a message so the agent can retry.
 
 `OMP_UI_OPEN=<session.jsonl>` opens a session at startup; `OMP_UI_PROMPT='...'` sends a prompt in the
 first chat; `OMP_UI_DRAFT='...'` / `OMP_UI_ATTACH=<image>` fill the composer; `OMP_UI_SETTINGS=1` opens the
-settings sheet; `OMP_UI_EXPAND=1` expands every tool card; `OMP_UI_LIBRARY=1` opens Connections; `OMP_UI_NO_SESSION=1` keeps scripted runs out of your
+settings sheet; `OMP_UI_EXPAND=1` expands every tool card; `OMP_UI_LIBRARY=1` opens Connections; `OMP_UI_SESSIONS_DIR=<dir>` lists sessions from another folder (used for the screenshots); `OMP_UI_NO_SESSION=1` keeps scripted runs out of your
 session history; `OMP_UI_PROMPT_LATER` sends a second message `OMP_UI_LATER_SECS` seconds after start. `scripts/headless-shot.sh OUT.png [wait] [WxH]` runs the app in an isolated virtual KWin session
 (own D-Bus, throwaway config) and saves a screenshot.
 
@@ -195,3 +209,10 @@ session history; `OMP_UI_PROMPT_LATER` sends a second message `OMP_UI_LATER_SECS
 - `src/form.rs`: renders the HTML form dialogs omp's `ask` tool sends, and builds the reply.
 - `src/workspace.rs`, `src/backdrop.rs`, `src/theme.rs`, `src/config.rs`: window, sidebar, look.
 - `vendor/omp-rpc`: the Rust client from the omp repo (`sdk/rust/omp-rpc`) plus an `rpc_ui` launch option.
+
+## License
+
+Helm is released under the [MIT License](LICENSE). The crates in `vendor/` keep their own licenses, which sit in each
+folder: `gpui-pre-linux`, `gpui-pre-wgpu` (Zed Industries) and `gpui-component` (Longbridge) are Apache-2.0, and
+`omp-rpc` is the MIT-licensed Rust client from [omp](https://github.com/can1357/oh-my-pi). `vendor/PATCHES.md` lists
+what was changed in each.
