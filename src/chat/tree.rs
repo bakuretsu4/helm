@@ -15,6 +15,8 @@ use crate::sessions::BranchEntry;
 pub(super) enum TreeAction {
     Rewind { entry: BranchEntry, item: usize },
     Fork { entry: BranchEntry },
+    /// Continue on another end of the conversation tree.
+    Switch { leaf: String },
 }
 
 impl ChatView {
@@ -39,6 +41,38 @@ impl ChatView {
     /// Whether rewind and fork are offered right now.
     pub(super) fn can_branch(&self) -> bool {
         !self.streaming && !self.starting && self.session_path.is_some() && self.prompts_in_flight == 0
+    }
+
+    /// Replaces the transcript with the branch that ends at `leaf`.
+    fn reload_branch(&mut self, leaf: Option<&str>, cx: &mut Context<Self>) {
+        let Some(path) = self.session_path.clone() else { return };
+        let history = sessions::load_history_at(&path, leaf);
+        self.history_truncated = history.truncated;
+        self.items.clear();
+        for item in history.items {
+            let view = self.to_view(item, cx);
+            self.items.push(view);
+        }
+        self.fresh_from = self.items.len();
+        self.suggestions.clear();
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// The ends of this chat's conversation tree, for the branch picker.
+    pub fn branches(&self) -> Vec<sessions::Branch> {
+        match &self.session_path {
+            Some(path) => sessions::branches(path, self.leaf_override.as_deref()),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn switch_branch(&mut self, leaf: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_branch() {
+            self.push_notice("Wait for the agent to finish before switching branches.".into(), false, cx);
+            return;
+        }
+        self.run_tree_action(TreeAction::Switch { leaf }, window, cx);
     }
 
     /// Up in an empty composer brings the last message back for editing, like shell history.
@@ -102,6 +136,23 @@ impl ChatView {
                         }
                         Ok(_) => {}
                         Err(error) => this.push_notice(format!("Could not rewind: {error}"), true, cx),
+                    });
+                })
+                .detach();
+            }
+            TreeAction::Switch { leaf } => {
+                let command = NavigateTreeCommand { entry_id: leaf.clone(), summarize: None, custom_instructions: None };
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = cx.background_executor().spawn(async move { client.call(&command) }).await;
+                    let _ = this.update_in(cx, |this, window, cx| match result {
+                        Ok(r) if !r.cancelled => {
+                            this.leaf_override = Some(leaf.clone());
+                            this.reload_branch(Some(&leaf), cx);
+                            this.focus_input(window, cx);
+                            this.refresh_state(cx);
+                        }
+                        Ok(_) => {}
+                        Err(error) => this.push_notice(format!("Could not switch branch: {error}"), true, cx),
                     });
                 })
                 .detach();

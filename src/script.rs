@@ -4,6 +4,7 @@
 //! ```text
 //! wait 3                 # seconds
 //! key ctrl-n             # a keystroke, through the keymap
+//! type some words        # letters, digits and spaces, one key press each
 //! click 1285 94          # window coordinates
 //! drag 288 300 380 300   # press, move in steps, release
 //! ```
@@ -16,6 +17,8 @@ use gpui_kit::*;
 pub enum Step {
     Wait(f32),
     Key(String),
+    /// Types lowercase letters, digits and spaces, one key press each.
+    Type(String),
     Click(f32, f32),
     Drag(f32, f32, f32, f32),
 }
@@ -39,6 +42,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         steps.push(match op {
             "wait" => Step::Wait(numbers(1)?[0]),
             "key" if rest.len() == 1 => Step::Key(rest[0].to_owned()),
+            "type" if !rest.is_empty() => Step::Type(rest.join(" ")),
             "click" => {
                 let v = numbers(2)?;
                 Step::Click(v[0], v[1])
@@ -77,6 +81,15 @@ pub async fn run(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                     let _ = cx.update(|window, cx| window.dispatch_keystroke(stroke, cx));
                 }
             }
+            Step::Type(text) => {
+                for c in text.chars() {
+                    let key = if c == ' ' { "space".to_owned() } else { c.to_string() };
+                    if let Ok(stroke) = Keystroke::parse(Box::leak(key.into_boxed_str())) {
+                        let _ = cx.update(|window, cx| window.dispatch_keystroke(stroke, cx));
+                    }
+                    pause(25).await;
+                }
+            }
             Step::Click(x, y) => {
                 let at = point(px(x), px(y));
                 let _ = cx.update(|window, cx| press(window, cx, at));
@@ -106,8 +119,8 @@ mod tests {
 
     #[test]
     fn steps_parse_and_bad_lines_name_their_line() {
-        let steps = parse("# note\nwait 1.5\nkey ctrl-n  # new chat\n\nclick 10 20\ndrag 1 2 3 4\n").unwrap();
-        assert_eq!(steps, [Step::Wait(1.5), Step::Key("ctrl-n".into()), Step::Click(10.0, 20.0), Step::Drag(1.0, 2.0, 3.0, 4.0)]);
+        let steps = parse("# note\nwait 1.5\nkey ctrl-n  # new chat\n\nclick 10 20\ndrag 1 2 3 4\ntype a b\n").unwrap();
+        assert_eq!(steps, [Step::Wait(1.5), Step::Key("ctrl-n".into()), Step::Click(10.0, 20.0), Step::Drag(1.0, 2.0, 3.0, 4.0), Step::Type("a b".into())]);
         assert!(parse("click 1").unwrap_err().starts_with("line 1"));
         assert!(parse("wait 1\nfly away").unwrap_err().starts_with("line 2"));
         assert!(parse("wait x").is_err());

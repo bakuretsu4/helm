@@ -8,6 +8,7 @@ mod anim;
 mod assist;
 mod attach;
 mod backdrop;
+mod branches;
 mod chat;
 mod config;
 mod diff;

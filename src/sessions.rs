@@ -186,9 +186,66 @@ pub fn branch_entries(path: &Path, leaf: Option<&str>) -> Vec<BranchEntry> {
         .collect()
 }
 
+/// One end of the conversation tree: a message nothing follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub leaf: String,
+    /// The last thing the user said on this path.
+    pub preview: String,
+    /// Messages from the start to this end.
+    pub messages: usize,
+    pub current: bool,
+}
+
+/// Every end of the session's message tree, newest first. `leaf` is the branch in use (as in [`load_history_at`]).
+pub fn branches(path: &Path, leaf: Option<&str>) -> Vec<Branch> {
+    let Some((entries, chain, _)) = read_chain(path, leaf) else { return Vec::new() };
+    let by_id: HashMap<&str, usize> = entries.iter().enumerate().filter_map(|(i, e)| Some((e.get("id")?.as_str()?, i))).collect();
+    let is_message = |i: usize| entries[i].get("type").and_then(Value::as_str) == Some("message");
+    // The nearest message above an entry, skipping bookkeeping entries.
+    let message_parent = |mut i: usize| -> Option<usize> {
+        loop {
+            i = *by_id.get(entries[i].get("parentId")?.as_str()?)?;
+            if is_message(i) {
+                return Some(i);
+            }
+        }
+    };
+    let mut has_child = vec![false; entries.len()];
+    for i in (0..entries.len()).filter(|&i| is_message(i)) {
+        if let Some(parent) = message_parent(i) {
+            has_child[parent] = true;
+        }
+    }
+    let current = chain.iter().rev().copied().find(|&i| is_message(i));
+    let mut out = Vec::new();
+    for i in (0..entries.len()).rev().filter(|&i| is_message(i) && !has_child[i]) {
+        let mut preview = String::new();
+        let mut messages = 0;
+        let mut at = Some(i);
+        while let Some(j) = at {
+            messages += 1;
+            if preview.is_empty() {
+                if let Some(Parsed::Item(Item::User { text, .. })) = entries[j].get("message").map(parse_message) {
+                    preview = one_line(&text, 80);
+                }
+            }
+            at = message_parent(j);
+        }
+        let leaf = entries[i].get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+        out.push(Branch { leaf, preview: if preview.is_empty() { "(no message)".into() } else { preview }, messages, current: Some(i) == current });
+    }
+    out
+}
+
 /// Active-branch transcript from the tail of the session file.
 pub fn load_history(path: &Path) -> History {
-    let Some((entries, chain, truncated)) = read_chain(path, None) else {
+    load_history_at(path, None)
+}
+
+/// Transcript of the branch ending at `leaf` (the last entry in the file when `None`).
+pub fn load_history_at(path: &Path, leaf: Option<&str>) -> History {
+    let Some((entries, chain, truncated)) = read_chain(path, leaf) else {
         return History { items: Vec::new(), truncated: false, prediction: None };
     };
     let mut items = Vec::new();
@@ -308,6 +365,29 @@ mod tests {
         assert_eq!(ids(Some("a2")), ["u1", "a1", "a2"], "a rewound leaf is honoured");
         assert_eq!(branch_entries(&path, Some("u1"))[0].parent, None);
         assert_eq!(branch_entries(&path, None)[2].parent.as_deref(), Some("a1"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn branches_list_every_end_of_the_tree_and_mark_the_one_in_use() {
+        let path = write_session(&[
+            r#"{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"first question"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}"#,
+            r#"{"type":"model_change","id":"m1","parentId":"a1"}"#,
+            r#"{"type":"message","id":"u2","parentId":"m1","message":{"role":"user","content":"original follow-up"}}"#,
+            r#"{"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","content":[{"type":"text","text":"x"}]}}"#,
+            r#"{"type":"message","id":"u3","parentId":"a1","message":{"role":"user","content":"edited follow-up"}}"#,
+        ]);
+        let found = branches(&path, None);
+        assert_eq!(found.iter().map(|b| b.leaf.as_str()).collect::<Vec<_>>(), ["u3", "a2"], "newest first");
+        assert_eq!(found.iter().map(|b| b.current).collect::<Vec<_>>(), [true, false], "the last entry in the file is in use");
+        assert_eq!(found[0].preview, "edited follow-up");
+        assert_eq!(found[1].preview, "original follow-up");
+        assert_eq!((found[0].messages, found[1].messages), (3, 4), "bookkeeping entries do not count");
+        let other = branches(&path, Some("a2"));
+        assert_eq!(other.iter().map(|b| b.current).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(load_history_at(&path, Some("a2")).items.len(), 4);
+        assert_eq!(load_history_at(&path, None).items.len(), 3);
         std::fs::remove_file(&path).ok();
     }
 

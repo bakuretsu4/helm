@@ -456,6 +456,7 @@ impl Workspace {
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut entries = vec![
             entry("New chat", "Ctrl+N", PaletteAction::NewChat),
+            entry("Switch branch", "other paths through this chat", PaletteAction::Branches),
             entry("Close this chat", "Ctrl+W, stops its omp process", PaletteAction::CloseChat),
             entry("Settings", "Ctrl+,", PaletteAction::Settings),
             entry("Connections", "accounts, MCP, skills", PaletteAction::Connections),
@@ -479,6 +480,11 @@ impl Workspace {
                 self.new_chat(cwd, window, cx);
             }
             PaletteAction::Settings => self.open_settings(window, cx),
+            PaletteAction::Branches => {
+                if let Some(chat) = active {
+                    window.defer(cx, move |window, cx| crate::branches::open(chat, window, cx));
+                }
+            }
             PaletteAction::CloseChat => {
                 if let Some(chat) = active {
                     self.close_chat(chat, window, cx);

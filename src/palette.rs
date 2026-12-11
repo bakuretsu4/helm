@@ -16,6 +16,7 @@ pub enum PaletteAction {
     NewChat,
     Settings,
     CloseChat,
+    Branches,
     Connections,
     Activity,
     Find,
