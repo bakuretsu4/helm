@@ -29,7 +29,7 @@ pub struct UiRequest {
     pub reply: mpsc::Sender<Result<Reply, String>>,
 }
 
-pub const SYSTEM_HINT: &str = "You are running inside omp-ui, a desktop UI for omp. The user may ask you to change how it looks \
+pub const SYSTEM_HINT: &str = "You are running inside Helm (omp-ui), a desktop UI for omp. The user may ask you to change how it looks \
 (colours, fonts, backdrop image, animated ASCII art, layout widths). Use the ui_get_appearance and ui_set_appearance tools, and check the result with ui_screenshot; \
 changes apply live and are saved. For custom ASCII art, write a text file under the art directory that ui_get_appearance reports, \
 then point backdrop.source at it.";
@@ -111,6 +111,7 @@ Re-applying the same backdrop reloads an edited art file. Returns the resulting 
                     "mono_font": {"type": ["string", "null"], "description": "monospace font family for code and ASCII, null for default"},
                     "content_width": {"type": "number", "description": "480-1400 px, width of the chat column"},
                     "sidebar_width": {"type": "number", "description": "200-480 px"},
+                    "activity_width": {"type": "number", "description": "240-640 px, width of the Activity panel"},
                     "panel_opacity": {"type": "number", "description": "0-1 opacity of cards/composer/bubbles; lower shows more backdrop"},
                     "backdrop_fade": {"type": "number", "description": "0-1 strength of the darkening gradient over the backdrop (0 shows it fully)"},
                     "backdrop": {"type": "object", "description": "see tool description"},

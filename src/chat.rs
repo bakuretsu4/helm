@@ -111,6 +111,10 @@ pub struct ChatView {
     commands: Vec<AvailableSlashCommand>,
     models: Vec<ModelPickerRow>,
     model_menu: bool,
+    model_search: Entity<InputState>,
+    model_query: String,
+    /// When a press outside an open menu just closed it, so the same click on its button does not reopen it.
+    menu_closed_at: Option<std::time::Instant>,
     queue: (Vec<String>, Vec<String>),
     live: Option<usize>,
     live_map: HashMap<i64, usize>,
@@ -159,6 +163,7 @@ pub struct ChatView {
     _sub: Subscription,
     _steer_sub: Subscription,
     _goal_sub: Subscription,
+    _model_sub: Subscription,
 }
 
 impl ChatView {
@@ -192,6 +197,15 @@ impl ChatView {
             }
         });
 
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
+        let _model_sub = cx.subscribe_in(&model_search, window, |this: &mut Self, input, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => {
+                this.model_query = input.read(cx).value().trim().to_owned();
+                this.load_models(cx);
+            }
+            InputEvent::PressEnter { .. } => this.pick_first_model(cx),
+            _ => {}
+        });
         let goal_input = cx.new(|cx| InputState::new(window, cx).placeholder("What should omp keep working on?"));
         let _goal_sub = cx.subscribe_in(&goal_input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -231,6 +245,9 @@ impl ChatView {
             commands: Vec::new(),
             models: Vec::new(),
             model_menu: false,
+            model_search,
+            model_query: String::new(),
+            menu_closed_at: None,
             queue: (Vec::new(), Vec::new()),
             live: None,
             live_map: HashMap::new(),
@@ -269,6 +286,7 @@ impl ChatView {
             _sub,
             _steer_sub,
             _goal_sub,
+            _model_sub,
         };
         match meta {
             Some(meta) => {
@@ -381,17 +399,78 @@ impl ChatView {
         .detach();
     }
 
+    pub(super) fn set_model(&mut self, provider: String, id: String, cx: &mut Context<Self>) {
+        self.model_menu = false;
+        let command = SetModelCommand { provider, model_id: id, thinking_level: None, role: None };
+        self.call_bg(command, cx, |this, _, cx| {
+            this.refresh_state(cx);
+            this.load_models(cx);
+        });
+        cx.notify();
+    }
+
+    fn pick_first_model(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.models.first() {
+            let (provider, id) = (row.provider.clone(), row.id.clone());
+            self.set_model(provider, id, cx);
+        }
+    }
+
+    pub(super) fn set_effort(&mut self, level: ConfiguredThinkingLevel, cx: &mut Context<Self>) {
+        self.call_bg(SetThinkingLevelCommand { level }, cx, |this, _, cx| {
+            this.refresh_state(cx);
+            this.load_models(cx);
+        });
+    }
+
+    /// Opens or closes a composer menu. A press outside the open menu has already closed it by the time its
+    /// button's click arrives; that click must not bring it straight back.
+    pub(super) fn toggle_menu(&mut self, model: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let just_closed = self.menu_closed_at.take().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
+        let open = if model { self.model_menu } else { self.plus_menu };
+        self.plus_menu = false;
+        self.model_menu = false;
+        if !open && !just_closed {
+            if model {
+                self.model_menu = true;
+                self.model_query.clear();
+                self.model_search.update(cx, |input, cx| input.set_value("", window, cx));
+                self.load_models(cx);
+                let handle = self.model_search.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            } else {
+                self.plus_menu = true;
+            }
+        }
+        cx.notify();
+    }
+
+    /// A press landed outside an open menu.
+    pub(super) fn dismiss_menus_on_press(&mut self, cx: &mut Context<Self>) {
+        if self.plus_menu || self.model_menu {
+            self.plus_menu = false;
+            self.model_menu = false;
+            self.menu_closed_at = Some(std::time::Instant::now());
+            cx.notify();
+        }
+    }
+
     fn load_models(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
+        let query = Some(self.model_query.clone()).filter(|q| !q.is_empty());
         cx.spawn(async move |this, cx| {
+            let asked = query.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.call(&GetModelPickerCommand { query: None, limit: Some(60) }) })
+                .spawn(async move { client.call(&GetModelPickerCommand { query, limit: Some(60) }) })
                 .await;
             if let Ok(picker) = result {
                 let _ = this.update(cx, |this, cx| {
-                    this.models = picker.rows;
-                    cx.notify();
+                    // Answers can arrive out of order while typing; only the one for the current text counts.
+                    if asked.unwrap_or_default() == this.model_query {
+                        this.models = picker.rows;
+                        cx.notify();
+                    }
                 });
             }
         })

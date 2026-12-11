@@ -71,6 +71,8 @@ pub struct Config {
     pub content_width: f32,
     /// Width in px of the session sidebar.
     pub sidebar_width: f32,
+    /// Width in px of the Activity panel.
+    pub activity_width: f32,
     /// 0..1 opacity of cards, composer and bubbles; lower lets the backdrop show through.
     pub panel_opacity: f32,
     /// 0..1 strength of the darkening gradient that keeps text readable over the backdrop.
@@ -112,6 +114,7 @@ impl Default for Config {
             mono_font: None,
             content_width: 820.0,
             sidebar_width: 288.0,
+            activity_width: 310.0,
             panel_opacity: 0.82,
             backdrop_fade: 0.96,
             backdrop: Backdrop::Ascii { source: "plasma".into(), opacity: 0.18, color: None, fps: 12.0, cell_px: 14.0 },
@@ -192,6 +195,7 @@ impl Config {
         };
         range("content_width", self.content_width, 480.0, 1400.0)?;
         range("sidebar_width", self.sidebar_width, 200.0, 480.0)?;
+        range("activity_width", self.activity_width, 240.0, 640.0)?;
         range("panel_opacity", self.panel_opacity, 0.0, 1.0)?;
         range("backdrop_fade", self.backdrop_fade, 0.0, 1.0)?;
         range("recap_idle_seconds", self.recap_idle_seconds as f32, 10.0, 3600.0)?;

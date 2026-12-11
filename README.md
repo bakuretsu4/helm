@@ -1,6 +1,6 @@
-# omp-ui
+# Helm
 
-A native desktop UI for [omp](https://omp.sh), built on [GPUI](https://gpui.rs) (via gpui-kit).
+Helm (the crate and binary are still called `omp-ui`) is a native desktop UI for [omp](https://omp.sh), built on [GPUI](https://gpui.rs) (via gpui-kit).
 It does not reimplement the agent: each conversation runs a real `omp --mode rpc-ui` process, so your
 sessions, skills, MCP servers, settings and logins are exactly the ones you use in the terminal.
 Sessions are read from `~/.omp/agent/sessions` and show up in the sidebar grouped by project.
@@ -76,6 +76,14 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
 - **Dictate** (composer) records through omp's own speech-to-text and fills the composer. It needs `stt.enabled` in
   omp's settings.
 - Long chats show the newest 60 messages and load older ones on request.
+
+### Layout and menus
+
+- Drag the sidebar's right edge or the Activity panel's left edge to resize them; the widths are saved, and also
+  have sliders in Settings (Layout).
+- The model menu has a search box (it searches all of omp's models, not only the first page) and an Effort row for
+  the current model. Click anywhere outside the model or `+` menu to close it.
+- The app's on-screen name is the `APP_NAME` constant in `src/main.rs`.
 
 ### Settings
 

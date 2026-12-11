@@ -284,6 +284,7 @@ fn is_file_source(source: &str) -> bool {
 enum SliderId {
     ContentWidth,
     SidebarWidth,
+    ActivityWidth,
     PanelOpacity,
     BackdropFade,
     AsciiOpacity,
@@ -293,9 +294,10 @@ enum SliderId {
 }
 
 impl SliderId {
-    const ALL: [SliderId; 8] = [
+    const ALL: [SliderId; 9] = [
         SliderId::ContentWidth,
         SliderId::SidebarWidth,
+        SliderId::ActivityWidth,
         SliderId::PanelOpacity,
         SliderId::BackdropFade,
         SliderId::AsciiOpacity,
@@ -308,6 +310,7 @@ impl SliderId {
         match self {
             SliderId::ContentWidth => "Content width",
             SliderId::SidebarWidth => "Sidebar width",
+            SliderId::ActivityWidth => "Activity width",
             SliderId::PanelOpacity => "Panel opacity",
             SliderId::BackdropFade => "Backdrop fade",
             SliderId::AsciiOpacity | SliderId::ImageOpacity => "Opacity",
@@ -321,6 +324,7 @@ impl SliderId {
         match self {
             SliderId::ContentWidth => (480.0, 1400.0, 10.0),
             SliderId::SidebarWidth => (200.0, 480.0, 4.0),
+            SliderId::ActivityWidth => (240.0, 640.0, 4.0),
             SliderId::PanelOpacity | SliderId::BackdropFade | SliderId::AsciiOpacity | SliderId::ImageOpacity => (0.0, 1.0, 0.01),
             SliderId::AsciiFps => (0.0, 30.0, 1.0),
             SliderId::AsciiCell => (6.0, 64.0, 1.0),
@@ -337,6 +341,7 @@ impl SliderId {
         match self {
             SliderId::ContentWidth => config.content_width,
             SliderId::SidebarWidth => config.sidebar_width,
+            SliderId::ActivityWidth => config.activity_width,
             SliderId::PanelOpacity => config.panel_opacity,
             SliderId::BackdropFade => config.backdrop_fade,
             SliderId::AsciiOpacity => mem.ascii_in(&config.backdrop).opacity,
@@ -351,6 +356,7 @@ impl SliderId {
         match (self, &mut config.backdrop) {
             (SliderId::ContentWidth, _) => config.content_width = value,
             (SliderId::SidebarWidth, _) => config.sidebar_width = value,
+            (SliderId::ActivityWidth, _) => config.activity_width = value,
             (SliderId::PanelOpacity, _) => config.panel_opacity = value,
             (SliderId::BackdropFade, _) => config.backdrop_fade = value,
             (SliderId::AsciiOpacity, Backdrop::Ascii { opacity, .. }) => *opacity = value,
@@ -363,7 +369,7 @@ impl SliderId {
 
     fn format(self, value: f32) -> String {
         match self {
-            SliderId::ContentWidth | SliderId::SidebarWidth | SliderId::AsciiCell => format!("{value:.0} px"),
+            SliderId::ContentWidth | SliderId::SidebarWidth | SliderId::ActivityWidth | SliderId::AsciiCell => format!("{value:.0} px"),
             SliderId::PanelOpacity | SliderId::BackdropFade | SliderId::AsciiOpacity | SliderId::ImageOpacity => format!("{:.0}%", value * 100.0),
             SliderId::AsciiFps if value < 0.5 => "frozen".to_owned(),
             SliderId::AsciiFps => format!("{value:.0} fps"),
@@ -1000,7 +1006,7 @@ impl SettingsView {
 
     fn layout_section(&self, config: &Config, p: Palette) -> Div {
         let mut body = section("Layout", p);
-        for id in [SliderId::ContentWidth, SliderId::SidebarWidth, SliderId::PanelOpacity, SliderId::BackdropFade] {
+        for id in [SliderId::ContentWidth, SliderId::SidebarWidth, SliderId::ActivityWidth, SliderId::PanelOpacity, SliderId::BackdropFade] {
             body = body.child(self.slider_row(id, config, p));
         }
         body

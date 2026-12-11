@@ -220,12 +220,14 @@ impl ChatView {
         let steering = self.steer_target.as_ref().and_then(|id| self.subagents.iter().find(|a| &a.id == id));
         v_flex()
             .id("activity-panel")
-            .w(px(310.))
+            .relative()
+            .w(px(cx.global::<Config>().activity_width))
             .h_full()
             .flex_shrink_0()
             .border_l_1()
             .border_color(p.border)
             .bg(Hsla { a: 0.72, ..p.bg })
+            .child(crate::workspace::resize_handle("activity-resize", crate::workspace::ActivityDrag, false, p.accent))
             .child(
                 v_flex()
                     .id("activity-scroll")

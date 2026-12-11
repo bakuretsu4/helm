@@ -1,5 +1,8 @@
 extern crate gpui_kit as gpui;
 
+/// What the app is called on screen. The crate, config directory and binary keep the name `omp-ui`.
+pub const APP_NAME: &str = "Helm";
+
 mod agent;
 mod anim;
 mod assist;
@@ -42,7 +45,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("omp".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {

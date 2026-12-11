@@ -25,6 +25,37 @@ use crate::{
 
 actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat, Dismiss]);
 
+/// Drag markers: the sidebar's right edge and the Activity panel's left edge are resize handles.
+#[derive(Clone)]
+pub struct SidebarDrag;
+#[derive(Clone)]
+pub struct ActivityDrag;
+
+/// What follows the pointer while dragging a handle: nothing.
+struct NoGhost;
+
+impl Render for NoGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A thin strip on a panel's edge that can be dragged to resize it. `edge_right` puts it on the right edge of
+/// its (relatively positioned) parent, otherwise on the left.
+pub fn resize_handle<T: Clone + 'static>(id: &'static str, marker: T, edge_right: bool, accent: Hsla) -> impl IntoElement {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(7.))
+        .when(edge_right, |d| d.right(px(-3.)))
+        .when(!edge_right, |d| d.left(px(-3.)))
+        .cursor_col_resize()
+        .hover(move |s| s.bg(Hsla { a: 0.35, ..accent }))
+        .on_drag(marker, |_, _, _, cx| cx.new(|_| NoGhost))
+}
+
 /// Escape closes whatever is on top. Menus and the find bar belong to the chat, which handles `Dismiss`
 /// itself; a sheet or dialog is closed here, whatever has the focus, when nothing nearer took the key.
 pub fn bind_dismiss(cx: &mut App) {
@@ -58,6 +89,12 @@ pub fn bind_keys(cx: &mut App) {
 
 fn entry(label: &str, hint: &str, action: PaletteAction) -> crate::palette::Entry {
     crate::palette::Entry { label: label.to_owned(), hint: hint.to_owned(), action }
+}
+
+#[derive(Clone, Copy)]
+enum PanelEdge {
+    Sidebar,
+    Activity,
 }
 
 const GROUP_LIMIT: usize = 8;
@@ -202,6 +239,16 @@ impl Workspace {
         let ui_tx = self.ui_tx.clone();
         let chat = cx.new(|cx| ChatView::new(cwd, Some(meta), ui_tx, window, cx));
         self.adopt(chat, window, cx);
+    }
+
+    /// Live width while a handle is dragged; saved once the drag is dropped.
+    fn set_panel_width(&mut self, edge: PanelEdge, width: f32, cx: &mut Context<Self>) {
+        match edge {
+            PanelEdge::Sidebar => self.config.sidebar_width = width.clamp(200.0, 480.0),
+            PanelEdge::Activity => self.config.activity_width = width.clamp(240.0, 640.0),
+        }
+        cx.set_global(self.config.clone());
+        cx.notify();
     }
 
     pub fn is_pinned(&self, id: &str) -> bool {
@@ -433,12 +480,14 @@ impl Workspace {
         }
 
         v_flex()
+            .relative()
             .w(px(self.config.sidebar_width))
             .h_full()
             .flex_shrink_0()
             .border_r_1()
             .border_color(p.border)
             .bg(Hsla { a: 0.72, ..p.bg })
+            .child(resize_handle("sidebar-resize", SidebarDrag, true, p.accent))
             .child(
                 h_flex()
                     .w_full()
@@ -446,7 +495,7 @@ impl Workspace {
                     .px_4()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(p.accent).child("omp"))
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(p.accent).child(crate::APP_NAME))
                     .child(Button::new("new-chat").ghost().xsmall().label("+ New chat").on_click(cx.listener(|this, _, window, cx| {
                         let cwd = this
                             .chats
@@ -597,6 +646,18 @@ impl Render for Workspace {
             .relative()
             .bg(p.bg)
             .text_color(p.text)
+            .on_drag_move::<SidebarDrag>(cx.listener(|this, e: &DragMoveEvent<SidebarDrag>, _, cx| {
+                this.set_panel_width(PanelEdge::Sidebar, (e.event.position.x - e.bounds.origin.x).as_f32(), cx);
+            }))
+            .on_drag_move::<ActivityDrag>(cx.listener(|this, e: &DragMoveEvent<ActivityDrag>, _, cx| {
+                this.set_panel_width(PanelEdge::Activity, (e.bounds.right() - e.event.position.x).as_f32(), cx);
+            }))
+            .on_drop::<SidebarDrag>(cx.listener(|this, _: &SidebarDrag, _, _| {
+                this.config.save().ok();
+            }))
+            .on_drop::<ActivityDrag>(cx.listener(|this, _: &ActivityDrag, _, _| {
+                this.config.save().ok();
+            }))
             .on_action(cx.listener(|this, _: &CycleBackdrop, _, cx| this.cycle_backdrop(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))

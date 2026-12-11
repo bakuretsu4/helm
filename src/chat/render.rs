@@ -5,11 +5,11 @@ use super::composer::Completion;
 use crate::form::{Field as FormField, Form, Node as FormNode, TextEntity};
 
 const WORDMARK: &str = r"
-   ___  __  __ ____
-  / _ \|  \/  |  _ \
- | | | | |\/| | |_) |
- | |_| | |  | |  __/
-  \___/|_|  |_|_|
+ _   _ _____ _     __  __
+| | | | ____| |   |  \/  |
+| |_| |  _| | |   | |\/| |
+|  _  | |___| |___| |  | |
+|_| |_|_____|_____|_|  |_|
 ";
 
 impl ChatView {
@@ -542,6 +542,76 @@ impl ChatView {
         )
     }
 
+    fn model_menu_view(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.state.as_ref().and_then(|s| s.thinking_level).map(|l| format!("{l:?}").to_lowercase());
+        let efforts: Vec<ConfiguredThinkingLevel> = self.state.as_ref().and_then(|s| s.thinking_levels.clone()).unwrap_or_default();
+        anim::fade(
+            v_flex()
+                .id("model-menu")
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_menus_on_press(cx)))
+                .w_full()
+                .p_1()
+                .gap_1()
+                .rounded_xl()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface_hi)
+                .child(div().px_1().child(Input::new(&self.model_search).small()))
+                .when(!efforts.is_empty(), |d| {
+                    d.child(
+                        h_flex()
+                            .px_2()
+                            .py_1()
+                            .gap_1()
+                            .items_center()
+                            .child(div().text_xs().text_color(p.muted).mr_1().child("Effort"))
+                            .children(efforts.into_iter().map(|level| {
+                                let active = current.as_deref() == Some(level.as_str());
+                                div()
+                                    .id(SharedString::from(format!("effort-{}", level.as_str())))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .border_1()
+                                    .border_color(if active { p.accent } else { p.border })
+                                    .text_color(if active { p.accent } else { p.text })
+                                    .hover(|s| s.bg(p.surface))
+                                    .child(level.as_str())
+                                    .on_click(cx.listener(move |this, _, _, cx| this.set_effort(level, cx)))
+                            })),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .id("model-list")
+                        .max_h(px(230.))
+                        .overflow_y_scroll()
+                        .children(self.models.iter().enumerate().map(|(i, row)| {
+                            let (provider, id) = (row.provider.clone(), row.id.clone());
+                            let current = row.current == Some(true);
+                            h_flex()
+                                .id(SharedString::from(format!("model-{i}")))
+                                .px_3()
+                                .py_1p5()
+                                .gap_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.surface))
+                                .text_sm()
+                                .text_color(if current { p.accent } else { p.text })
+                                .child(div().flex_1().child(row.name.clone()))
+                                .child(div().text_xs().text_color(p.muted).child(row.provider.clone()))
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_model(provider.clone(), id.clone(), cx)))
+                        }))
+                        .when(self.models.is_empty(), |d| d.child(div().px_3().py_2().text_sm().text_color(p.muted).child("No models match."))),
+                ),
+            "menu-model",
+            cx,
+        )
+    }
+
     fn plus_menu_view(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let item = |id: &'static str, title: &'static str, hint: &'static str| {
             h_flex()
@@ -559,6 +629,7 @@ impl ChatView {
         };
         anim::fade(
             v_flex()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_menus_on_press(cx)))
                 .w(px(300.))
                 .p_1()
                 .rounded_xl()
@@ -631,45 +702,7 @@ impl ChatView {
             .children(self.queue_strip(p, cx))
             .children(completion.map(|c| self.completion_menu(c, p, cx)))
             .when(self.plus_menu, |d| d.child(self.plus_menu_view(p, cx)))
-            .when(self.model_menu, |d| {
-                d.child(anim::fade(
-                    v_flex()
-                        .id("model-menu")
-                        .w_full()
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .p_1()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(p.border)
-                        .bg(p.surface_hi)
-                        .children(self.models.iter().enumerate().map(|(i, row)| {
-                            let provider = row.provider.clone();
-                            let id = row.id.clone();
-                            let current = row.current == Some(true);
-                            h_flex()
-                                .id(SharedString::from(format!("model-{i}")))
-                                .px_3()
-                                .py_1p5()
-                                .gap_2()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.surface))
-                                .text_sm()
-                                .text_color(if current { p.accent } else { p.text })
-                                .child(div().flex_1().child(row.name.clone()))
-                                .child(div().text_xs().text_color(p.muted).child(row.provider.clone()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.model_menu = false;
-                                    let command = SetModelCommand { provider: provider.clone(), model_id: id.clone(), thinking_level: None, role: None };
-                                    this.call_bg(command, cx, |this, _, cx| this.refresh_state(cx));
-                                    cx.notify();
-                                }))
-                        })),
-                    "menu-model",
-                    cx,
-                ))
-            })
+            .when(self.model_menu, |d| d.child(self.model_menu_view(p, cx)))
             .child(
                 v_flex()
                     .w_full()
@@ -688,22 +721,14 @@ impl ChatView {
                             .w_full()
                             .gap_1p5()
                             .items_center()
-                            .child(Button::new("plus").ghost().small().label("+").on_click(cx.listener(|this, _, _, cx| {
-                                this.plus_menu = !this.plus_menu;
-                                this.model_menu = false;
-                                cx.notify();
-                            })))
+                            .child(Button::new("plus").ghost().small().label("+").on_click(cx.listener(|this, _, window, cx| this.toggle_menu(false, window, cx))))
                             .child(Button::new("mic").ghost().xsmall().label(self.voice_label()).on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx))))
                             .child(
                                 Button::new("model-chip")
                                     .ghost()
                                     .xsmall()
                                     .label(self.model_chip())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.model_menu = !this.model_menu;
-                                        this.plus_menu = false;
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(true, window, cx))),
                             )
                             .child(Button::new("think-chip").ghost().xsmall().label(thinking).on_click(cx.listener(|this, _, _, cx| {
                                 this.call_bg(CycleThinkingLevelCommand {}, cx, |this, _, cx| this.refresh_state(cx));
