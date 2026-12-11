@@ -13,6 +13,7 @@ mod config;
 mod diff;
 mod files;
 mod form;
+mod git;
 mod library;
 mod manage;
 mod palette;

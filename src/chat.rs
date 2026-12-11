@@ -17,7 +17,7 @@ use std::{
 
 extern crate gpui_kit as gpui;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Paste, Textarea, TextareaState},
@@ -111,6 +111,7 @@ pub struct ChatView {
     commands: Vec<AvailableSlashCommand>,
     models: Vec<ModelPickerRow>,
     model_menu: bool,
+    branch: Option<String>,
     model_search: Entity<InputState>,
     model_query: String,
     /// When a press outside an open menu just closed it, so the same click on its button does not reopen it.
@@ -178,7 +179,7 @@ impl ChatView {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
-                .placeholder("Message omp…")
+                .placeholder("Describe a task or ask a question")
                 .submit_on_enter(true)
         });
         let _sub = cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
@@ -222,6 +223,7 @@ impl ChatView {
             }
         });
 
+        let branch = crate::git::branch(&cwd);
         let scroll = ScrollHandle::new();
         let mut this = Self {
             cwd,
@@ -245,6 +247,7 @@ impl ChatView {
             commands: Vec::new(),
             models: Vec::new(),
             model_menu: false,
+            branch,
             model_search,
             model_query: String::new(),
             menu_closed_at: None,
@@ -385,6 +388,7 @@ impl ChatView {
                         this.title = name.clone();
                     }
                     this.state = Some(state);
+                    this.branch = crate::git::branch(&this.cwd);
                     this.maybe_open_activity();
                     if this.activity_open {
                         this.refresh_stats(cx);

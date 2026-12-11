@@ -684,14 +684,25 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// The microphone: idle, waiting for omp, recording (red), or transcribing.
+    fn mic_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new("mic").small().on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx)));
+        match self.voice_state() {
+            voice::VoiceState::Idle => button.ghost().icon(Icon::new(IconName::Mic).size_5()),
+            voice::VoiceState::Busy => button.ghost().icon(Icon::new(IconName::LoaderCircle).size_5()),
+            voice::VoiceState::Recording => button.danger().icon(Icon::new(IconName::Mic).size_5()),
+        }
+        .into_any_element()
+    }
+
     fn composer(&self, p: Palette, completion: Option<&Completion>, cx: &mut Context<Self>) -> AnyElement {
         let streaming = self.streaming;
         let thinking = self
             .state
             .as_ref()
             .and_then(|s| s.thinking_level)
-            .map(|l| format!("{l:?}").to_lowercase())
-            .unwrap_or_else(|| "thinking".into());
+            .map(|l| format!("{l:?}"))
+            .unwrap_or_else(|| "Thinking".into());
         let ctx = self.state.as_ref().and_then(|s| s.context_usage.as_ref()).map(|c| format!("ctx {:.0}%", c.percent));
         let queued = self.queue.0.len() + self.queue.1.len();
         v_flex()
@@ -706,47 +717,63 @@ impl ChatView {
             .child(
                 v_flex()
                     .w_full()
-                    .gap_2()
                     .px_3()
-                    .pt_2p5()
-                    .pb_2()
+                    .py_2()
+                    .gap_1()
                     .rounded_2xl()
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
                     .when(!self.attachments.is_empty(), |d| d.child(self.attachment_row(p, cx)))
-                    .child(Textarea::new(&self.input).bordered(false))
                     .child(
                         h_flex()
                             .w_full()
-                            .gap_1p5()
-                            .items_center()
-                            .child(Button::new("plus").ghost().small().label("+").on_click(cx.listener(|this, _, window, cx| this.toggle_menu(false, window, cx))))
-                            .child(Button::new("mic").ghost().xsmall().label(self.voice_label()).on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx))))
-                            .child(
-                                Button::new("model-chip")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(self.model_chip())
-                                    .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(true, window, cx))),
-                            )
-                            .child(Button::new("think-chip").ghost().xsmall().label(thinking).on_click(cx.listener(|this, _, _, cx| {
-                                this.call_bg(CycleThinkingLevelCommand {}, cx, |this, _, cx| this.refresh_state(cx));
-                            })))
-                            .when_some(ctx, |d, ctx| d.child(div().text_xs().text_color(p.muted).child(ctx)))
-                            .when(queued > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{queued} queued"))))
-                            .child(div().flex_1())
+                            .gap_1()
+                            .items_end()
+                            .child(Button::new("plus").ghost().small().icon(Icon::new(IconName::Plus).size_5()).on_click(cx.listener(|this, _, window, cx| this.toggle_menu(false, window, cx))))
+                            .child(div().flex_1().min_w_0().child(Textarea::new(&self.input).appearance(false)))
+                            .child(self.mic_button(cx))
                             .child(if streaming {
-                                Button::new("stop").small().danger().label("Stop").on_click(cx.listener(|this, _, _, cx| this.abort(cx))).into_any_element()
+                                Button::new("stop").small().danger().icon(Icon::new(IconName::Square).size_4()).on_click(cx.listener(|this, _, _, cx| this.abort(cx))).into_any_element()
                             } else {
                                 Button::new("send")
                                     .small()
                                     .primary()
-                                    .label("Send")
+                                    .icon(Icon::new(IconName::ArrowUp).size_5())
                                     .on_click(cx.listener(|this, _, window, cx| this.submit(StreamingBehavior::Steer, window, cx)))
                                     .into_any_element()
                             }),
                     ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_2()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(Icon::new(IconName::Folder).size_3p5())
+                            .child(sessions::project_label(&self.cwd.to_string_lossy()))
+                            .when_some(self.branch.clone(), |d, branch| d.child(div().ml_2().child(format!("⎇ {branch}")))),
+                    )
+                    .child(div().flex_1())
+                    .when(queued > 0, |d| d.child(div().text_xs().text_color(p.muted).child(format!("{queued} queued"))))
+                    .when_some(ctx, |d, ctx| d.child(div().text_xs().text_color(p.muted).child(ctx)))
+                    .child(
+                        Button::new("model-chip")
+                            .ghost()
+                            .xsmall()
+                            .label(self.model_chip())
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(true, window, cx))),
+                    )
+                    .child(Button::new("think-chip").ghost().xsmall().label(thinking).on_click(cx.listener(|this, _, _, cx| {
+                        this.call_bg(CycleThinkingLevelCommand {}, cx, |this, _, cx| this.refresh_state(cx));
+                    }))),
             )
             .into_any_element()
     }

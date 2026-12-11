@@ -9,6 +9,12 @@ pub(super) enum Voice {
     Transcribing,
 }
 
+pub(super) enum VoiceState {
+    Idle,
+    Busy,
+    Recording,
+}
+
 /// The draft as it was when dictation began, followed by what was heard so far.
 pub(super) fn compose(base: &str, heard: &str) -> String {
     let heard = heard.trim();
@@ -23,12 +29,11 @@ pub(super) fn compose(base: &str, heard: &str) -> String {
 }
 
 impl ChatView {
-    pub(super) fn voice_label(&self) -> &'static str {
+    pub(super) fn voice_state(&self) -> VoiceState {
         match self.voice {
-            Voice::Idle => "Dictate",
-            Voice::Starting => "Starting…",
-            Voice::Recording => "Stop",
-            Voice::Transcribing => "Transcribing…",
+            Voice::Idle => VoiceState::Idle,
+            Voice::Recording => VoiceState::Recording,
+            Voice::Starting | Voice::Transcribing => VoiceState::Busy,
         }
     }
 
