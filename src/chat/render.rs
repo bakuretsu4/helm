@@ -483,10 +483,10 @@ impl ChatView {
     }
 
     fn model_chip(&self) -> String {
+        let saved = self.saved.as_ref().and_then(|s| s.model.as_deref()).map(sessions::model_label);
         match self.state.as_ref().and_then(|s| s.model.as_ref()) {
             Some(model) => model.name.clone(),
-            None if self.starting => "starting…".into(),
-            None => "model".into(),
+            None => saved.unwrap_or_else(|| if self.starting { "starting…".into() } else { "model".into() }),
         }
     }
 
@@ -734,12 +734,10 @@ impl ChatView {
 
     fn composer(&self, p: Palette, completion: Option<&Completion>, cx: &mut Context<Self>) -> AnyElement {
         let streaming = self.streaming;
-        let thinking = self
-            .state
-            .as_ref()
-            .and_then(|s| s.thinking_level)
-            .map(|l| format!("{l:?}"))
-            .unwrap_or_else(|| "Thinking".into());
+        let thinking = match self.state.as_ref().and_then(|s| s.thinking_level) {
+            Some(level) => format!("{level:?}"),
+            None => self.saved.as_ref().and_then(|s| s.thinking.as_deref()).map(sessions::thinking_label).unwrap_or_else(|| "Thinking".into()),
+        };
         let ctx = self.state.as_ref().and_then(|s| s.context_usage.as_ref()).map(|c| (c.percent as f32 / 100.0, format!("Context {:.0}% full ({} of {} tokens)", c.percent, c.tokens, c.context_window)));
         let queued = self.queue.0.len() + self.queue.1.len();
         v_flex()

@@ -99,6 +99,8 @@ pub struct ChatView {
     input: Entity<TextareaState>,
     client: Option<Arc<Client>>,
     starting: bool,
+    /// Model and effort recorded in a resumed session's file, shown until omp reports its own.
+    saved: Option<sessions::SavedSettings>,
     queued: Vec<(String, Vec<ImageContent>, Option<StreamingBehavior>)>,
     pub streaming: bool,
     /// Prompts omp accepted whose `prompt_result` has not arrived. A queued prompt taken back, or a
@@ -245,6 +247,7 @@ impl ChatView {
             input,
             client: None,
             starting: false,
+            saved: None,
             queued: Vec::new(),
             streaming: false,
             prompts_in_flight: 0,
@@ -310,6 +313,7 @@ impl ChatView {
                 this.title = meta.title.clone();
                 this.session_path = Some(meta.path.clone());
                 this.named = true;
+                this.saved = Some(sessions::saved_settings(&meta.path));
                 let history = sessions::load_history(&meta.path);
                 this.history_truncated = history.truncated;
                 for item in history.items {

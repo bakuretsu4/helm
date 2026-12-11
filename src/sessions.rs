@@ -242,6 +242,78 @@ pub fn branches(path: &Path, leaf: Option<&str>) -> Vec<Branch> {
     out
 }
 
+/// What a session last used, read from its `model_change` and `thinking_level_change` entries, so a
+/// resumed chat can show them before omp is running.
+#[derive(Default, Debug, PartialEq)]
+pub struct SavedSettings {
+    /// `provider/model-id`
+    pub model: Option<String>,
+    pub thinking: Option<String>,
+}
+
+/// Scans the whole file (not just the transcript window): the last change may be anywhere in it.
+pub fn saved_settings(path: &Path) -> SavedSettings {
+    use std::io::{BufRead, BufReader};
+    let mut found = SavedSettings::default();
+    let Ok(file) = File::open(path) else { return found };
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+        if let Ok(line) = std::str::from_utf8(&buf) {
+            let model = line.contains("\"type\":\"model_change\"");
+            if model || line.contains("\"type\":\"thinking_level_change\"") {
+                if let Ok(entry) = serde_json::from_str::<Value>(line) {
+                    if model {
+                        found.model = entry.get("model").and_then(Value::as_str).map(str::to_owned).or(found.model);
+                    } else {
+                        found.thinking = entry.get("thinkingLevel").and_then(Value::as_str).map(str::to_owned).or(found.thinking);
+                    }
+                }
+            }
+        }
+        buf.clear();
+    }
+    found
+}
+
+/// `anthropic/claude-opus-5-5` -> `Claude Opus 5.5`: the provider and a trailing date are dropped,
+/// and digit groups are joined with dots.
+pub fn model_label(id: &str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    let mut parts: Vec<&str> = name.split('-').filter(|p| !p.is_empty()).collect();
+    if parts.last().is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit())) {
+        parts.pop();
+    }
+    let mut out = String::new();
+    let mut prev_numeric = false;
+    for part in parts {
+        let numeric = part.bytes().all(|b| b.is_ascii_digit());
+        if !out.is_empty() {
+            out.push(if numeric && prev_numeric { '.' } else { ' ' });
+        }
+        if numeric {
+            out.push_str(part);
+        } else {
+            let mut chars = part.chars();
+            out.extend(chars.next().map(|c| c.to_ascii_uppercase()));
+            out.push_str(chars.as_str());
+        }
+        prev_numeric = numeric;
+    }
+    out
+}
+
+/// `high` -> `High`, matching how a running chat names the level.
+pub fn thinking_label(level: &str) -> String {
+    match level {
+        "xhigh" => "XHigh".into(),
+        _ => {
+            let mut chars = level.chars();
+            chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+        }
+    }
+}
+
 /// Active-branch transcript from the tail of the session file.
 pub fn load_history(path: &Path) -> History {
     load_history_at(path, None)
@@ -393,6 +465,31 @@ mod tests {
         assert_eq!(load_history_at(&path, Some("a2")).items.len(), 4);
         assert_eq!(load_history_at(&path, None).items.len(), 3);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn saved_settings_take_the_last_model_and_effort_anywhere_in_the_file() {
+        let path = write_session(&[
+            r#"{"type":"model_change","id":"m1","parentId":null,"model":"anthropic/claude-sonnet-5-5"}"#,
+            r#"{"type":"thinking_level_change","id":"t1","parentId":"m1","thinkingLevel":"low","configured":null}"#,
+            r#"{"type":"message","id":"u1","parentId":"t1","message":{"role":"user","content":"a model_change mention in text"}}"#,
+            r#"{"type":"model_change","id":"m2","parentId":"u1","model":"anthropic/claude-opus-5-5"}"#,
+            r#"{"type":"thinking_level_change","id":"t2","parentId":"m2","thinkingLevel":"high","configured":null}"#,
+        ]);
+        let saved = saved_settings(&path);
+        assert_eq!((saved.model.as_deref(), saved.thinking.as_deref()), (Some("anthropic/claude-opus-5-5"), Some("high")));
+        assert_eq!(saved_settings(&path.with_extension("missing")), SavedSettings::default());
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn labels_read_like_the_names_a_running_chat_shows() {
+        assert_eq!(model_label("anthropic/claude-opus-5-5"), "Claude Opus 5.5");
+        assert_eq!(model_label("anthropic/claude-3-5-sonnet-20241022"), "Claude 3.5 Sonnet");
+        assert_eq!(model_label("gpt-5"), "Gpt 5");
+        assert_eq!(thinking_label("high"), "High");
+        assert_eq!(thinking_label("xhigh"), "XHigh");
+        assert_eq!(thinking_label(""), "");
     }
 
     #[test]
