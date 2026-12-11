@@ -1,5 +1,6 @@
 //! One conversation: transcript, composer, approvals, and the omp process behind it.
 
+mod activity;
 mod composer;
 mod render;
 
@@ -27,6 +28,7 @@ use crate::{
     assist,
     attach::Attachment,
     config::Config,
+    subagents::Subagent,
     model::{self, Block, Item, ToolBlock, cap, one_line, tool_from_call, tool_summary},
     sessions::{self, SessionMeta},
     theme::Palette,
@@ -89,6 +91,9 @@ pub struct ChatView {
     starting: bool,
     queued: Vec<(String, Vec<ImageContent>, Option<StreamingBehavior>)>,
     pub streaming: bool,
+    /// Prompts omp accepted whose `prompt_result` has not arrived. A queued prompt taken back, or a
+    /// slash command, must not end the "working" state of a turn that is still running.
+    prompts_in_flight: usize,
     named: bool,
     /// True until the first prompt of a chat created in this app has been sent.
     is_new: bool,
@@ -102,6 +107,14 @@ pub struct ChatView {
     queue: (Vec<String>, Vec<String>),
     live: Option<usize>,
     live_map: HashMap<i64, usize>,
+    subagents: Vec<Subagent>,
+    activity_open: bool,
+    /// Set once the user opens or closes the activity panel themselves; it then stops opening on its own.
+    activity_touched: bool,
+    steer_target: Option<String>,
+    steer_input: Entity<InputState>,
+    /// Leading steering messages the agent already took; they can no longer be taken back.
+    queue_live: usize,
     attachments: Vec<Attachment>,
     plus_menu: bool,
     /// Index of the highlighted row in the `/` or `@` menu.
@@ -122,6 +135,7 @@ pub struct ChatView {
     ui_tx: smol::channel::Sender<crate::ui_tools::UiRequest>,
     _pump: Task<()>,
     _sub: Subscription,
+    _steer_sub: Subscription,
 }
 
 impl ChatView {
@@ -148,6 +162,13 @@ impl ChatView {
             _ => {}
         });
 
+        let steer_input = cx.new(|cx| InputState::new(window, cx).placeholder("Message the subagent…"));
+        let _steer_sub = cx.subscribe_in(&steer_input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.send_steer(window, cx);
+            }
+        });
+
         let (tx, rx) = smol::channel::unbounded();
         let pump = cx.spawn_in(window, async move |this, cx| {
             while let Ok(msg) = rx.recv().await {
@@ -169,6 +190,7 @@ impl ChatView {
             starting: false,
             queued: Vec::new(),
             streaming: false,
+            prompts_in_flight: 0,
             named: false,
             is_new: meta.is_none(),
             state: None,
@@ -181,6 +203,12 @@ impl ChatView {
             queue: (Vec::new(), Vec::new()),
             live: None,
             live_map: HashMap::new(),
+            subagents: Vec::new(),
+            activity_open: false,
+            activity_touched: false,
+            steer_target: None,
+            steer_input,
+            queue_live: 0,
             attachments: Vec::new(),
             plus_menu: false,
             menu_sel: 0,
@@ -196,6 +224,7 @@ impl ChatView {
             ui_tx,
             _pump: pump,
             _sub,
+            _steer_sub,
         };
         match meta {
             Some(meta) => {
@@ -245,6 +274,7 @@ impl ChatView {
                 self.client = Some(client.clone());
                 self.refresh_state(cx);
                 self.load_models(cx);
+                self.init_subagents(cx);
                 for (text, images, behavior) in std::mem::take(&mut self.queued) {
                     self.send_prompt(text, images, behavior, cx);
                 }
@@ -257,6 +287,7 @@ impl ChatView {
             AgentMsg::Closed => {
                 self.client = None;
                 self.streaming = false;
+                self.prompts_in_flight = 0;
                 self.starting = false;
                 self.push_notice("The omp process exited.".into(), true, cx);
             }
@@ -280,6 +311,7 @@ impl ChatView {
                         this.title = name.clone();
                     }
                     this.state = Some(state);
+                    this.maybe_open_activity();
                     if first && this.session_path.is_some() {
                         cx.emit(ChatEvent::SessionChanged);
                     }
@@ -369,13 +401,25 @@ impl ChatView {
             });
         }
         self.streaming = true;
+        self.prompts_in_flight += 1;
         let images = (!images.is_empty()).then_some(images);
-        self.call_bg(PromptCommand { message: text, images, streaming_behavior: behavior }, cx, |this, result, cx| {
-            if let Err(error) = result {
-                this.streaming = false;
+        self.call_bg(PromptCommand { message: text, images, streaming_behavior: behavior }, cx, |this, result, cx| match result {
+            Err(error) => {
+                this.prompt_settled();
                 this.push_notice(format!("Prompt failed: {error}"), true, cx);
             }
+            // Handled locally (a slash command): no turn runs and no `prompt_result` follows.
+            Ok(ack) if ack.agent_invoked == Some(false) => this.prompt_settled(),
+            Ok(_) => {}
         });
+    }
+
+    /// One prompt finished one way or another; "working" ends when none are left.
+    fn prompt_settled(&mut self) {
+        self.prompts_in_flight = self.prompts_in_flight.saturating_sub(1);
+        if self.prompts_in_flight == 0 {
+            self.streaming = false;
+        }
     }
 
     fn abort(&mut self, cx: &mut Context<Self>) {
@@ -388,7 +432,7 @@ impl ChatView {
         match n {
             RpcNotification::RpcAgentEvent(event) => self.on_agent_event(event, cx),
             RpcNotification::PromptResult(result) => {
-                self.streaming = false;
+                self.prompt_settled();
                 let completed = matches!(result.status, PromptStatus::Completed);
                 if let Some(error) = result.error {
                     self.push_notice(error.message, true, cx);
@@ -399,6 +443,8 @@ impl ChatView {
                 }
             }
             RpcNotification::SessionSettled(_) => self.refresh_state(cx),
+            RpcNotification::SubagentLifecycle(e) => self.on_subagent_lifecycle(&e.payload, cx),
+            RpcNotification::SubagentProgress(e) => self.on_subagent_progress(&e.payload, cx),
             RpcNotification::ExtensionUiRequest(request) => self.on_ui_request(request, window, cx),
             RpcNotification::AvailableCommandsUpdate(update) => self.commands = update.commands,
             RpcNotification::SessionInfoUpdate(info) => {
@@ -439,8 +485,8 @@ impl ChatView {
                 match e.message {
                     AgentMessage::Assistant(_) => self.finish_assistant(&value, cx),
                     AgentMessage::ToolResult(_) => {
-                        if let model::Parsed::ToolResult { id, text, is_error } = model::parse_message(&value) {
-                            self.attach_result(&id, Some(text), is_error);
+                        if let model::Parsed::ToolResult { id, text, is_error, diff } = model::parse_message(&value) {
+                            self.attach_result(&id, Some(text), is_error, diff);
                         }
                     }
                     AgentMessage::User(_) => {
@@ -476,15 +522,25 @@ impl ChatView {
             }
             RpcAgentEvent::ToolExecutionEnd(e) => {
                 let text = e.result.as_ref().map(result_text);
+                let diff = model::diff_of(e.result.as_ref().and_then(|r| r.get("details")));
+                if e.tool_name == "todo" {
+                    self.refresh_state(cx);
+                }
                 if let Some(tool) = self.find_tool(&e.tool_call_id) {
                     tool.running = false;
                     tool.is_error = e.is_error.unwrap_or(false);
                     if tool.result.is_none() {
                         tool.result = text;
                     }
+                    if tool.diff.is_none() {
+                        tool.diff = diff;
+                    }
                 }
             }
-            RpcAgentEvent::QueueUpdate(q) => self.queue = (q.steering, q.follow_up),
+            RpcAgentEvent::QueueUpdate(q) => {
+                self.queue = (q.steering, q.follow_up);
+                self.queue_live = q.live_steered.max(0) as usize;
+            }
             RpcAgentEvent::Notice(n) => {
                 let error = matches!(n.level, NotifyType::Error);
                 self.push_notice(n.message, error, cx);
@@ -569,6 +625,7 @@ impl ChatView {
                 intent: None,
                 args: Value::Null,
                 result: None,
+                diff: None,
                 is_error: false,
                 running: true,
             }),
@@ -605,7 +662,7 @@ impl ChatView {
                 }
                 (Block::Thinking(t), _) => VBlock::Thinking(t),
                 (Block::Tool(tool), Some(VBlock::Tool(prev))) if prev.id == tool.id => {
-                    ToolBlock { result: prev.result, is_error: prev.is_error, running: prev.running, ..tool }.into_vblock()
+                    ToolBlock { result: prev.result, diff: prev.diff, is_error: prev.is_error, running: prev.running, ..tool }.into_vblock()
                 }
                 (Block::Tool(tool), _) => ToolBlock { running: true, ..tool }.into_vblock(),
             });
@@ -630,9 +687,12 @@ impl ChatView {
         None
     }
 
-    fn attach_result(&mut self, id: &str, text: Option<String>, is_error: bool) {
+    fn attach_result(&mut self, id: &str, text: Option<String>, is_error: bool, diff: Option<String>) {
         if let Some(tool) = self.find_tool(id) {
             tool.result = text;
+            if diff.is_some() {
+                tool.diff = diff;
+            }
             tool.is_error = is_error;
             tool.running = false;
         }

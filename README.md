@@ -35,6 +35,15 @@ omp's RPC mode generates neither suggestions nor recaps, so omp-ui asks the `hel
 role) through a short headless `omp -p` run with no tools and no session file. This costs one small request per
 finished turn for suggestions and one per idle recap. Turn either off in Settings.
 
+### Activity, diffs and the queue
+
+- Edit and write tool cards show a line-numbered diff with `+N −M` counts; click a card to expand it.
+- The Activity button (top right of a chat) opens a side panel with the agent's todo list and its subagents:
+  live status, what each is doing, token and tool counts, Steer (send it a message) and Cancel. It opens by
+  itself the first time there is something to show.
+- Messages you send while the agent is working appear in a strip above the composer. Edit puts one back in the
+  composer (with its pictures), × drops it, and Send now moves a follow-up ahead.
+
 ### Settings
 
 The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour
@@ -80,7 +89,8 @@ missing file, unknown key) are rejected with a message so the agent can retry.
 
 `OMP_UI_OPEN=<session.jsonl>` opens a session at startup; `OMP_UI_PROMPT='...'` sends a prompt in the
 first chat; `OMP_UI_DRAFT='...'` / `OMP_UI_ATTACH=<image>` fill the composer; `OMP_UI_SETTINGS=1` opens the
-settings sheet. `scripts/headless-shot.sh OUT.png [wait] [WxH]` runs the app in an isolated virtual KWin session
+settings sheet; `OMP_UI_EXPAND=1` expands every tool card; `OMP_UI_NO_SESSION=1` keeps scripted runs out of your
+session history; `OMP_UI_PROMPT_LATER` sends a second message `OMP_UI_LATER_SECS` seconds after start. `scripts/headless-shot.sh OUT.png [wait] [WxH]` runs the app in an isolated virtual KWin session
 (own D-Bus, throwaway config) and saves a screenshot.
 
 ## Layout

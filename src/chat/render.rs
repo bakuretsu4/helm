@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use crate::{anim, config::Config};
+use crate::{anim, config::Config, diff};
 use super::composer::Completion;
 use crate::form::{Field as FormField, Form, Node as FormNode, TextEntity};
 
@@ -13,7 +13,8 @@ const WORDMARK: &str = r"
 ";
 
 impl ChatView {
-    fn header(&self, p: Palette, cx: &App) -> impl IntoElement {
+    fn header(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let activity = self.activity_count();
         h_flex()
             .w_full()
             .h(px(44.))
@@ -36,6 +37,18 @@ impl ChatView {
             )
             .when(self.streaming, |d| d.child(anim::pulse(div().text_xs().text_color(p.accent).child("● working"), "working-dot", cx)))
             .when(self.starting, |d| d.child(div().text_xs().text_color(p.muted).child("starting omp…")))
+            .child(div().flex_1())
+            .child(
+                Button::new("activity-toggle")
+                    .ghost()
+                    .xsmall()
+                    .label(if activity > 0 { format!("Activity · {activity}") } else { "Activity".into() })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity_open = !this.activity_open;
+                        this.activity_touched = true;
+                        cx.notify();
+                    })),
+            )
     }
 
     fn render_item(&self, ix: usize, item: &VItem, p: Palette, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
@@ -141,6 +154,9 @@ impl ChatView {
             ("done", p.ok)
         };
         let args_text = if tool.args.is_null() { String::new() } else { serde_json::to_string_pretty(&tool.args).unwrap_or_default() };
+        let rows = tool_diff_rows(tool);
+        let (adds, dels) = diff::stats(&rows);
+        let file = tool_path(tool);
         v_flex()
             .id(SharedString::from(key))
             .w_full()
@@ -165,6 +181,15 @@ impl ChatView {
                     .child(div().w(px(14.)).text_color(p.muted).child(glyph))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(tool.name.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(tool_summary(tool)))
+                    .when(adds + dels > 0, |d| {
+                        d.child(
+                            h_flex()
+                                .gap_1p5()
+                                .text_xs()
+                                .child(div().text_color(p.ok).child(format!("+{adds}")))
+                                .child(div().text_color(p.danger).child(format!("−{dels}"))),
+                        )
+                    })
                     .child({
                         let status = div().text_xs().text_color(status_color).child(status);
                         if tool.running { anim::pulse(status, format!("tool-run-{}", tool.id), cx) } else { status.into_any_element() }
@@ -178,10 +203,11 @@ impl ChatView {
                         .gap_2()
                         .font_family(mono)
                         .text_xs()
-                        .when(!args_text.is_empty(), |d| {
+                        .when(!rows.is_empty(), |d| d.child(render_diff(&rows, file.as_deref(), &tool.id, p)))
+                        .when(rows.is_empty() && !args_text.is_empty(), |d| {
                             d.child(div().max_h(px(180.)).overflow_hidden().text_color(p.muted).child(args_text))
                         })
-                        .when_some(tool.result.clone(), |d, result| {
+                        .when_some(tool.result.clone().filter(|_| rows.is_empty() || tool.is_error), |d, result| {
                             d.child(
                                 div()
                                     .max_h(px(280.))
@@ -570,6 +596,7 @@ impl ChatView {
             .gap_2()
             .children(self.dialogs.iter().map(|d| anim::fade(div().w_full().child(self.render_dialog(d, p, cx)), format!("dialog-{}", d.id()), cx)))
             .children(self.suggestion_row(p, cx))
+            .children(self.queue_strip(p, cx))
             .children(completion.map(|c| self.completion_menu(c, p, cx)))
             .when(self.plus_menu, |d| d.child(self.plus_menu_view(p, cx)))
             .when(self.model_menu, |d| {
@@ -693,8 +720,11 @@ impl Render for ChatView {
             .collect();
         let empty = self.items.is_empty();
 
-        v_flex()
-            .size_full()
+        let panel = self.activity_open.then(|| self.activity_panel(p, cx));
+        let main = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.add_paths(paths.paths().to_vec(), window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 if this.menu_move(-1, cx) {
@@ -780,6 +810,80 @@ impl Render for ChatView {
                     .w_full()
                     .flex_shrink_0()
                     .child(v_flex().w_full().max_w(px(content_width)).mx_auto().px_6().pb_5().child(self.composer(p, completion.as_ref(), cx))),
-            )
+            );
+        h_flex().size_full().child(main).children(panel)
     }
+}
+
+/// Diff rows for an edit tool (its `details.diff`) or a file the `write` tool created. Empty otherwise.
+fn tool_diff_rows(tool: &ToolBlock) -> Vec<diff::Row> {
+    const MAX_ROWS: usize = 2000;
+    if let Some(text) = &tool.diff {
+        let mut rows = diff::parse(text);
+        rows.truncate(MAX_ROWS);
+        return rows;
+    }
+    if tool.name == "write" && !tool.is_error {
+        if let Some(content) = tool.args.get("content").and_then(|c| c.as_str()) {
+            return diff::from_new_file(content).into_iter().take(MAX_ROWS).collect();
+        }
+    }
+    Vec::new()
+}
+
+/// File an edit or write call touched: `path`, or the `[path#tag]` header of a hashline edit.
+fn tool_path(tool: &ToolBlock) -> Option<String> {
+    if let Some(path) = tool.args.get("path").and_then(|p| p.as_str()) {
+        return Some(path.to_owned());
+    }
+    let input = tool.args.get("input")?.as_str()?;
+    let header = input.lines().find(|l| l.trim_start().starts_with('['))?;
+    let inner = header.trim().trim_start_matches('[').split(']').next()?;
+    Some(inner.split('#').next()?.to_owned())
+}
+
+fn render_diff(rows: &[diff::Row], file: Option<&str>, id: &str, p: Palette) -> AnyElement {
+    let (adds, dels) = diff::stats(rows);
+    v_flex()
+        .w_full()
+        .rounded_md()
+        .border_1()
+        .border_color(p.border)
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .w_full()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .bg(p.surface_hi)
+                .child(div().flex_1().min_w_0().truncate().text_color(p.text).child(file.unwrap_or("diff").to_owned()))
+                .child(div().text_color(p.ok).child(format!("+{adds}")))
+                .child(div().text_color(p.danger).child(format!("−{dels}"))),
+        )
+        .child(
+            v_flex()
+                .id(SharedString::from(format!("diff-{id}")))
+                .max_h(px(380.))
+                .overflow_y_scroll()
+                .children(rows.iter().map(|row| {
+                    let (marker, tint, color) = match row.kind {
+                        diff::Kind::Add => ("+", Some(Hsla { a: 0.14, ..p.ok }), p.text),
+                        diff::Kind::Del => ("−", Some(Hsla { a: 0.14, ..p.danger }), p.text),
+                        diff::Kind::Ctx => (" ", None, p.muted),
+                        diff::Kind::Gap => ("⋯", None, p.muted),
+                    };
+                    h_flex()
+                        .w_full()
+                        .when_some(tint, |d, t| d.bg(t))
+                        .child(div().w(px(44.)).flex_shrink_0().pr_2().text_right().text_color(p.muted).child(row.num.clone()))
+                        .child(div().w(px(14.)).flex_shrink_0().text_color(match row.kind {
+                            diff::Kind::Add => p.ok,
+                            diff::Kind::Del => p.danger,
+                            _ => p.muted,
+                        }).child(marker))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(color).child(row.text.clone()))
+                })),
+        )
+        .into_any_element()
 }

@@ -23,6 +23,17 @@ impl Completion {
 impl ChatView {
     /// Scripted-run hook (`OMP_UI_DRAFT`, `OMP_UI_ATTACH`): fill the composer as if the user had typed.
     pub fn preload(&mut self, draft: Option<String>, attach: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::env::var_os("OMP_UI_EXPAND").is_some() {
+            for item in &self.items {
+                if let VItem::Assistant { blocks } = item {
+                    for block in blocks {
+                        if let VBlock::Tool(tool) = block {
+                            self.expanded.insert(format!("tool-{}", tool.id));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(path) = attach {
             self.add_paths(vec![path], window, cx);
         }
@@ -463,5 +474,51 @@ mod tests {
 
         view.update_in(cx, |v, window, cx| v.add_paths(vec![PathBuf::from("/tmp/notes.txt")], window, cx));
         assert_eq!(draft(&view, cx), "@notes.txt ", "a non-image file is mentioned relative to the project");
+    }
+
+    #[gpui_kit::test]
+    fn activity_panel_opens_once_and_respects_the_user(cx: &mut TestAppContext) {
+        use omp_rpc::{AgentSource, SubagentLifecyclePayload, SubagentLifecycleStatus};
+        let (view, cx) = chat(cx);
+        let payload = |id: &str, status| SubagentLifecyclePayload {
+            id: id.into(),
+            agent: "task".into(),
+            agent_source: AgentSource::Bundled,
+            status,
+            index: 0,
+            description: Some("Implement the skill tree".into()),
+            session_file: None,
+            parent_tool_call_id: None,
+            detached: None,
+        };
+        assert!(!view.read_with(cx, |v, _| v.activity_open));
+        view.update(cx, |v, cx| v.on_subagent_lifecycle(&payload("A", SubagentLifecycleStatus::Started), cx));
+        assert!(view.read_with(cx, |v, _| v.activity_open), "the first subagent opens the panel");
+        assert_eq!(view.read_with(cx, |v, _| v.activity_count()), 1);
+
+        view.update(cx, |v, _| {
+            v.activity_open = false;
+            v.activity_touched = true;
+        });
+        view.update(cx, |v, cx| v.on_subagent_lifecycle(&payload("B", SubagentLifecycleStatus::Started), cx));
+        assert!(!view.read_with(cx, |v, _| v.activity_open), "a panel the user closed stays closed");
+
+        view.update(cx, |v, cx| v.on_subagent_lifecycle(&payload("A", SubagentLifecycleStatus::Completed), cx));
+        assert_eq!(view.read_with(cx, |v, _| v.activity_count()), 1, "only B is still running");
+    }
+
+    #[gpui_kit::test]
+    fn a_queued_prompt_taken_back_does_not_end_the_working_state(cx: &mut TestAppContext) {
+        let (view, cx) = chat(cx);
+        view.update(cx, |v, _| {
+            v.streaming = true;
+            v.prompts_in_flight = 2; // the running turn and a queued follow-up
+            v.prompt_settled(); // the follow-up is removed and settles as aborted
+            assert!(v.streaming, "the first turn is still running");
+            v.prompt_settled();
+            assert!(!v.streaming);
+            v.prompt_settled(); // an extra settle never underflows
+            assert_eq!(v.prompts_in_flight, 0);
+        });
     }
 }

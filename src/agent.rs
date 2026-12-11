@@ -16,6 +16,8 @@ pub fn start(cwd: PathBuf, resume: Option<PathBuf>, tools: Vec<HostTool>, tx: sm
     thread::spawn(move || {
         let mut options = LaunchOptions {
             rpc_ui: true,
+            // Scripted test runs (`OMP_UI_NO_SESSION=1`) leave no session file behind.
+            no_session: std::env::var_os("OMP_UI_NO_SESSION").is_some(),
             append_system_prompt: Some(crate::ui_tools::SYSTEM_HINT.to_owned()),
             ..LaunchOptions::default()
         };

@@ -100,7 +100,7 @@ impl Workspace {
             })
             .detach();
         }
-        if std::env::var_os("OMP_UI_DRAFT").is_some() || std::env::var_os("OMP_UI_ATTACH").is_some() {
+        if ["OMP_UI_DRAFT", "OMP_UI_ATTACH", "OMP_UI_EXPAND"].iter().any(|k| std::env::var_os(k).is_some()) {
             let draft = std::env::var("OMP_UI_DRAFT").ok();
             let attach = std::env::var_os("OMP_UI_ATTACH").map(PathBuf::from);
             let chat = this.chats[this.active].clone();
@@ -109,6 +109,15 @@ impl Workspace {
         if let Ok(prompt) = std::env::var("OMP_UI_PROMPT") {
             let chat = this.chats[this.active].clone();
             chat.update(cx, |chat, cx| chat.send_text(prompt, omp_rpc::StreamingBehavior::Steer, cx));
+        }
+        if let Ok(later) = std::env::var("OMP_UI_PROMPT_LATER") {
+            let secs = std::env::var("OMP_UI_LATER_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(15);
+            let chat = this.chats[this.active].clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
+                let _ = chat.update(cx, |chat, cx| chat.send_text(later, omp_rpc::StreamingBehavior::FollowUp, cx));
+            })
+            .detach();
         }
         this
     }

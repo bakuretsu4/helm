@@ -34,6 +34,13 @@ impl Attachment {
     }
 }
 
+/// Rebuild an attachment from an RPC image (for a queued message taken back for editing).
+pub fn from_content(content: &ImageContent) -> Result<Attachment, String> {
+    let data = content.data.as_deref().ok_or("image has no data")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| format!("image: {e}"))?;
+    from_bytes("restored image".into(), bytes)
+}
+
 pub fn is_image_path(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
