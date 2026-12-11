@@ -43,6 +43,8 @@ use crate::{
 pub enum ChatEvent {
     /// The session file or title changed; the sidebar should rescan.
     SessionChanged,
+    /// The answer to the one-time "enable dictation?" question.
+    DictationAnswer(bool),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -997,6 +999,15 @@ fn result_text(result: &Value) -> String {
 
 /// What the Connections sheet needs from a chat.
 impl ChatView {
+    /// Nothing has been said in this chat yet.
+    pub fn is_blank(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn notice(&mut self, text: String, cx: &mut Context<Self>) {
+        self.push_notice(text, false, cx);
+    }
+
     /// Names the session (omp rewrites the file header, which the sidebar reads).
     pub fn rename(&mut self, name: String, cx: &mut Context<Self>) {
         self.title = name.clone();

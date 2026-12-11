@@ -95,6 +95,8 @@ pub struct Config {
     pub approval_mode: String,
     /// Turns on omp's speech-to-text (`stt.enabled`) for chats started from now on, which the Dictate button needs.
     pub dictation: bool,
+    /// The one-time "enable dictation?" question has been answered.
+    pub dictation_asked: bool,
 }
 
 /// Values `approval_mode` accepts besides the empty "use omp's setting".
@@ -128,6 +130,7 @@ impl Default for Config {
             helper_model: "smol".into(),
             approval_mode: String::new(),
             dictation: false,
+            dictation_asked: false,
         }
     }
 }

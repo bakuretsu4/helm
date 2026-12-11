@@ -210,8 +210,9 @@ impl Workspace {
     }
 
     fn adopt(&mut self, chat: Entity<ChatView>, window: &mut Window, cx: &mut Context<Self>) {
-        let sub = cx.subscribe(&chat, |this, _, event: &ChatEvent, cx| match event {
+        let sub = cx.subscribe_in(&chat, window, |this, chat, event: &ChatEvent, window, cx| match event {
             ChatEvent::SessionChanged => this.rescan(cx),
+            ChatEvent::DictationAnswer(yes) => this.dictation_answer(chat.clone(), *yes, window, cx),
         });
         self._subs.push(sub);
         self.chats.push(chat);
@@ -249,6 +250,36 @@ impl Workspace {
         }
         cx.set_global(self.config.clone());
         cx.notify();
+    }
+
+    /// Records the answer to the one-time dictation question. omp reads `stt.enabled` at launch, so a chat that
+    /// is already running only picks it up if it is still empty and can be replaced.
+    fn dictation_answer(&mut self, chat: Entity<ChatView>, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut config = self.config.clone();
+        config.dictation_asked = true;
+        config.dictation = yes;
+        if let Err(error) = self.set_config(config, cx) {
+            chat.update(cx, |c, cx| c.notice(error, cx));
+        }
+        if !yes {
+            return;
+        }
+        let blank = chat.read(cx).is_blank();
+        let Some(ix) = self.chats.iter().position(|c| *c == chat) else { return };
+        if blank {
+            let cwd = chat.read(cx).cwd.clone();
+            let client = self.chats.remove(ix);
+            let client = client.update(cx, |c, _| c.take_client());
+            if let Some(client) = client {
+                cx.background_executor().spawn(async move { stop_server(client) }).detach();
+            }
+            self.active = self.active.min(self.chats.len().saturating_sub(1));
+            self.new_chat(cwd, window, cx);
+            let fresh = self.chats[self.active].clone();
+            fresh.update(cx, |c, cx| c.notice("Dictation is on. Press the mic to start.".into(), cx));
+        } else {
+            chat.update(cx, |c, cx| c.notice("Dictation is on. This chat started before that, so it works in new chats and after you reopen this one.".into(), cx));
+        }
     }
 
     pub fn is_pinned(&self, id: &str) -> bool {

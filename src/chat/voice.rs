@@ -1,6 +1,7 @@
 //! Dictation: omp records from the microphone and transcribes; the text lands in the composer.
 
 use super::*;
+use gpui_kit::component::WindowExt as _;
 
 pub(super) enum Voice {
     Idle,
@@ -37,7 +38,34 @@ impl ChatView {
         }
     }
 
+    /// The first press of the mic with dictation off asks once whether to turn it on.
+    fn ask_to_enable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (yes, no) = (cx.weak_entity(), cx.weak_entity());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (yes, no) = (yes.clone(), no.clone());
+            alert
+                .title("Turn on dictation?")
+                .description("Dictate records from your microphone and turns it into text with omp's speech-to-text. The first use may download a speech model. You can change this later in Settings.")
+                .ok_text("Turn on")
+                .cancel_text("No thanks")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = yes.update(cx, |_, cx| cx.emit(ChatEvent::DictationAnswer(true)));
+                    true
+                })
+                .on_cancel(move |_, _, cx| {
+                    let _ = no.update(cx, |_, cx| cx.emit(ChatEvent::DictationAnswer(false)));
+                    true
+                })
+        });
+    }
+
     pub(super) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = cx.global::<Config>();
+        if !config.dictation && !config.dictation_asked {
+            self.ask_to_enable(window, cx);
+            return;
+        }
         let Some(client) = self.client.clone() else {
             self.start(cx);
             self.push_notice("omp is starting; press Dictate again in a moment.".into(), false, cx);
