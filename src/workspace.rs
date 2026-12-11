@@ -215,6 +215,25 @@ impl Workspace {
             ChatEvent::DictationAnswer(yes) => this.dictation_answer(chat.clone(), *yes, window, cx),
         });
         self._subs.push(sub);
+        // The sidebar's running dots follow each chat's working state; repaint only when it flips,
+        // not for every streamed token.
+        let mut was_working = false;
+        let watch = cx.observe(&chat, move |_, chat, cx| {
+            let working = chat.read(cx).streaming;
+            if working != was_working {
+                was_working = working;
+                cx.notify();
+                if working {
+                    // A brand-new chat's file appears just after its first prompt; list it while it runs.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |this, cx| this.rescan(cx));
+                    })
+                    .detach();
+                }
+            }
+        });
+        self._subs.push(watch);
         self.chats.push(chat);
         self.active = self.chats.len() - 1;
         let chat = self.chats[self.active].clone();
@@ -491,8 +510,21 @@ impl Workspace {
 
         // Group by project, newest group first (sessions are already newest first).
         let mut order: Vec<String> = Vec::new();
+        // An open chat whose session file is not on disk yet (its first turn is still running) still gets a row.
+        let extra: Vec<SessionMeta> = self
+            .chats
+            .iter()
+            .filter_map(|chat| {
+                let chat = chat.read(cx);
+                let path = chat.session_path.clone()?;
+                if self.sessions.iter().any(|s| s.path == path) {
+                    return None;
+                }
+                Some(SessionMeta { id: format!("open-{}", path.display()), cwd: chat.cwd.to_string_lossy().into_owned(), title: chat.title.clone(), updated: std::time::SystemTime::now(), path })
+            })
+            .collect();
         let mut groups: std::collections::HashMap<String, Vec<&SessionMeta>> = Default::default();
-        for meta in &self.sessions {
+        for meta in extra.iter().chain(self.sessions.iter()) {
             if !query.is_empty()
                 && !meta.title.to_lowercase().contains(&query)
                 && !sessions::project_label(&meta.cwd).to_lowercase().contains(&query)
@@ -597,12 +629,11 @@ impl Workspace {
                                             .gap_2()
                                             .cursor_pointer()
                                             .items_center()
-                                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(if is_active { p.text } else { p.muted }).child(meta.title.clone()))
-                                            .child(if is_live {
-                                                div().text_xs().text_color(p.accent).child("●")
-                                            } else {
-                                                div().text_xs().text_color(p.muted).child(sessions::relative_time(meta.updated))
+                                            .when(is_live, |d| {
+                                                d.child(crate::anim::pulse(div().size(px(7.)).flex_shrink_0().rounded_full().bg(p.accent), format!("live-{}", meta.id), cx))
                                             })
+                                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(if is_active { p.text } else { p.muted }).child(meta.title.clone()))
+                                            .child(div().text_xs().text_color(p.muted).child(sessions::relative_time(meta.updated)))
                                             .on_click(cx.listener(move |this, _, window, cx| this.open_session(m.clone(), window, cx))),
                                     )
                                     .child(

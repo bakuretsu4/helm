@@ -8,7 +8,7 @@
 
 extern crate gpui_kit as gpui;
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -66,6 +66,69 @@ const TEXT_ON_DARK: (&str, &str) = ("#e8e8ec", "#8c8c98");
 const TEXT_ON_LIGHT: (&str, &str) = ("#18181b", "#6b6b76");
 
 const HEX_HINT: &str = "Use a #rrggbb colour, for example #a78bfa";
+
+/// A group of settings with its own Reset button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Category {
+    Theme,
+    Typography,
+    Layout,
+    Backdrop,
+    Behaviour,
+}
+
+impl Category {
+    fn title(self) -> &'static str {
+        match self {
+            Category::Theme => "Theme",
+            Category::Typography => "Typography",
+            Category::Layout => "Layout",
+            Category::Backdrop => "Backdrop",
+            Category::Behaviour => "Behaviour",
+        }
+    }
+}
+
+/// Puts the settings of `category` back to their defaults and leaves every other setting alone.
+fn reset_category(config: &mut Config, category: Category) {
+    let d = Config::default();
+    match category {
+        Category::Theme => {
+            config.accent = d.accent;
+            config.background = d.background;
+            config.text = d.text;
+            config.muted = d.muted;
+        }
+        Category::Typography => {
+            config.font = d.font;
+            config.mono_font = d.mono_font;
+        }
+        Category::Layout => {
+            config.content_width = d.content_width;
+            config.sidebar_width = d.sidebar_width;
+            config.activity_width = d.activity_width;
+            config.panel_opacity = d.panel_opacity;
+            config.backdrop_fade = d.backdrop_fade;
+        }
+        Category::Backdrop => config.backdrop = d.backdrop,
+        Category::Behaviour => {
+            config.animations = d.animations;
+            config.recap = d.recap;
+            config.recap_idle_seconds = d.recap_idle_seconds;
+            config.suggestions = d.suggestions;
+            config.autocomplete = d.autocomplete;
+            config.helper_model = d.helper_model;
+            config.approval_mode = d.approval_mode;
+            config.dictation = d.dictation;
+        }
+    }
+}
+
+fn category_is_default(config: &Config, category: Category) -> bool {
+    let mut reset = config.clone();
+    reset_category(&mut reset, category);
+    serde_json::to_value(&reset).ok() == serde_json::to_value(config).ok()
+}
 
 const DELAY_PRESETS: [u32; 5] = [30, 60, 120, 240, 600];
 
@@ -693,6 +756,11 @@ impl SettingsView {
             }
         }
 
+        if force {
+            let at = approval_index(&config.approval_mode);
+            self.approval_select.update(cx, |select, cx| select.set_selected_index(Some(IndexPath::default().row(at)), window, cx));
+        }
+
         let seconds = config.recap_idle_seconds;
         if force || seconds != self.applied_delay {
             self.applied_delay = seconds;
@@ -839,18 +907,21 @@ impl SettingsView {
 
 const LABEL_WIDTH: f32 = 112.0;
 
+fn heading(title: &str, reset: Option<AnyElement>, p: Palette) -> Div {
+    h_flex()
+        .w_full()
+        .pb_2()
+        .gap_2p5()
+        .items_center()
+        .border_b_1()
+        .border_color(p.border)
+        .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(p.accent))
+        .child(div().flex_1().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_owned()))
+        .children(reset)
+}
+
 fn section(title: &str, p: Palette) -> Div {
-    v_flex().w_full().gap_3().child(
-        div()
-            .w_full()
-            .pb_1p5()
-            .border_b_1()
-            .border_color(p.border)
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.muted)
-            .child(title.to_uppercase()),
-    )
+    v_flex().w_full().gap_3().child(heading(title, None, p))
 }
 
 fn row(label: impl Into<SharedString>, p: Palette) -> Div {
@@ -969,9 +1040,38 @@ impl SettingsView {
             .children(error_line(field.error.as_ref(), p).map(|e| div().pl(px(LABEL_WIDTH + 12.)).child(e)))
     }
 
+    /// A section with its Reset button, greyed out while the section already holds the defaults.
+    fn category(&self, category: Category, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
+        let at_defaults = category_is_default(config, category);
+        let reset = Button::new(SharedString::from(format!("reset-{category:?}")))
+            .ghost()
+            .xsmall()
+            .label("Reset")
+            .disabled(at_defaults)
+            .on_click(cx.listener(move |this, _, window, cx| this.reset_category(category, window, cx)))
+            .into_any_element();
+        v_flex().w_full().gap_3().child(heading(category.title(), Some(reset), p))
+    }
+
+    fn reset_category(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
+        let mut config = self.config(cx);
+        reset_category(&mut config, category);
+        match self.store(config, cx) {
+            Ok(()) => {
+                self.notice = None;
+                if category == Category::Backdrop {
+                    self.remembered = Remembered::default();
+                }
+                self.sync(window, cx, true);
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
     fn theme_section(&self, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
         let preview = |value: &str| hex(parse_hex(value).unwrap_or(0), 1.0);
-        section("Theme", p)
+        self.category(Category::Theme, config, p, cx)
             .child(
                 h_flex().w_full().gap_3().items_start().child(label_cell("Accent", p).pt(px(4.))).child(
                     v_flex()
@@ -997,15 +1097,15 @@ impl SettingsView {
             })
     }
 
-    fn typography_section(&self, p: Palette) -> Div {
-        section("Typography", p)
+    fn typography_section(&self, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
+        self.category(Category::Typography, config, p, cx)
             .child(row("UI font", p).child(div().flex_1().child(self.field(TextId::Font, p))))
             .child(row("Monospace font", p).child(div().flex_1().child(self.field(TextId::MonoFont, p))))
             .child(note("Leave a field empty for the default font. Applied on Enter or when the field loses focus.", p))
     }
 
-    fn layout_section(&self, config: &Config, p: Palette) -> Div {
-        let mut body = section("Layout", p);
+    fn layout_section(&self, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut body = self.category(Category::Layout, config, p, cx);
         for id in [SliderId::ContentWidth, SliderId::SidebarWidth, SliderId::ActivityWidth, SliderId::PanelOpacity, SliderId::BackdropFade] {
             body = body.child(self.slider_row(id, config, p));
         }
@@ -1013,7 +1113,7 @@ impl SettingsView {
     }
 
     fn backdrop_section(&self, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut body = section("Backdrop", p).child(
+        let mut body = self.category(Category::Backdrop, config, p, cx).child(
             h_flex().w_full().gap_2().children(Kind::ALL.iter().map(|&kind| {
                 let button = Button::new(SharedString::from(format!("kind-{kind:?}"))).small().label(kind.label());
                 let button = if kind == self.shown_kind { button.primary() } else { button.outline() };
@@ -1049,7 +1149,7 @@ impl SettingsView {
     }
 
     fn behaviour_section(&self, config: &Config, p: Palette, cx: &mut Context<Self>) -> Div {
-        section("Behaviour", p)
+        self.category(Category::Behaviour, config, p, cx)
             .child(row("Tool approval", p).child(div().w(px(260.)).child(Select::new(&self.approval_select).small().accessibility_label("Tool approval mode"))))
             .child(note("Applies to chats started from now on; a running chat keeps its mode. Prompts appear in the chat.", p))
             .child(self.switch_row("sw-dictation", "Dictation", "Speech-to-text for the Dictate button; applies to chats started afterwards", config.dictation, p, cx, |c, v| c.dictation = v))
@@ -1132,14 +1232,14 @@ impl Render for SettingsView {
         let config = self.config(cx);
         v_flex()
             .w_full()
-            .gap_6()
+            .gap_8()
             .pt_2()
             .pb_8()
             .text_color(p.text)
             .children(self.notice.clone().map(|notice| div().w_full().text_sm().text_color(p.danger).child(notice)))
             .child(self.theme_section(&config, p, cx))
-            .child(self.typography_section(p))
-            .child(self.layout_section(&config, p))
+            .child(self.typography_section(&config, p, cx))
+            .child(self.layout_section(&config, p, cx))
             .child(self.backdrop_section(&config, p, cx))
             .child(self.behaviour_section(&config, p, cx))
             .child(self.footer(p, cx))
@@ -1293,6 +1393,26 @@ mod tests {
         assert_eq!(source_index("/x/y.txt", false), BUILTIN_ASCII.len());
         assert_eq!(source_items().len(), BUILTIN_ASCII.len() + 1);
         assert_eq!(source_items().last().unwrap().as_ref(), "File...");
+    }
+
+    #[test]
+    fn resetting_a_category_leaves_the_others_alone() {
+        use super::{Category, category_is_default, reset_category};
+        let mut config = Config::default();
+        config.accent = "#ff0000".into();
+        config.content_width = 1000.0;
+        config.font = Some("Inter".into());
+        config.recap = false;
+        assert!(!category_is_default(&config, Category::Theme));
+        reset_category(&mut config, Category::Theme);
+        assert_eq!(config.accent, Config::default().accent);
+        assert_eq!((config.content_width, config.font.as_deref(), config.recap), (1000.0, Some("Inter"), false));
+        assert!(category_is_default(&config, Category::Theme));
+        assert!(!category_is_default(&config, Category::Layout));
+        reset_category(&mut config, Category::Layout);
+        reset_category(&mut config, Category::Typography);
+        reset_category(&mut config, Category::Behaviour);
+        assert!(serde_json::to_value(&config).unwrap() == serde_json::to_value(Config::default()).unwrap());
     }
 
     #[test]
