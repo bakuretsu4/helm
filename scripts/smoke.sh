@@ -83,5 +83,19 @@ composer "$tmp/sw_a.png" a; composer "$tmp/sw_b.png" b; composer "$tmp/sw_c.png"
 check switch "second chat shows an empty composer" "! same $tmp/a.composer.png $tmp/c.composer.png"
 check switch "Alt+1 brings the first chat's draft back" "same $tmp/b.composer.png $tmp/c.composer.png"
 
+# 6. Window size and open chats come back. Seed a state file with a 1000x700 window and one saved chat; the chat
+#    must show up (its title is in the header, so the picture differs from an unseeded run) and the next saved state
+#    must still hold both.
+mkdir -p "$tmp/restore-cfg/omp-ui"
+printf '%s\n' '{"type":"session","id":"smoke-fx","cwd":"/tmp","title":"Restored chat"}' \
+  '{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"hello"}}' > "$tmp/restored.jsonl"
+printf '{"width":1000,"height":700,"maximized":false,"chats":["%s"],"active":0}\n' "$tmp/restored.jsonl" > "$tmp/restore-cfg/omp-ui/state.json"
+echo '{"backdrop":{"kind":"none"},"animations":false}' > "$tmp/restore-cfg/omp-ui/config.json"
+env OMP_UI_NO_SESSION=1 OMP_UI_SCRIPT="$tmp/esc_open.txt" OMP_UI_TEST_CONFIG_HOME="$tmp/restore-cfg" OMP_UI_LOGDIR="$tmp/restore-log" \
+  scripts/headless-shot.sh "$tmp/restore.png" 6 >/dev/null 2>&1
+check restore "saved window size is saved again" "grep -q '\"width\": 1000' '$tmp/restore-cfg/omp-ui/state.json'"
+check restore "saved chat is still listed" "grep -q 'restored.jsonl' '$tmp/restore-cfg/omp-ui/state.json'"
+check restore "restored chat is shown (title in the header)" "magick '$tmp/restore.png' -crop 400x60+330+30 +repage '$tmp/restore.hdr.png'; magick '$tmp/sw_c.png' -crop 400x60+330+30 +repage '$tmp/plain.hdr.png'; ! same $tmp/restore.hdr.png $tmp/plain.hdr.png"
+
 [ $fail = 0 ] && echo "all passed" || echo "some checks failed"
 exit $fail

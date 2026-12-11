@@ -1,0 +1,35 @@
+# Maintainer: alyx
+# Builds Helm from the checkout this file lives in (no download), so it packages exactly what you have.
+#   cd packaging/arch && makepkg -f      # then: sudo pacman -U helm-*.pkg.tar.zst
+pkgname=helm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Desktop UI for the omp coding agent'
+arch=('x86_64')
+url='https://github.com/can1357/oh-my-pi'
+license=('custom')
+# omp itself is not packaged for Arch; Helm needs it on PATH (the installer for omp puts it in ~/.local/bin).
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'freetype2' 'fontconfig' 'wayland' 'vulkan-icd-loader')
+makedepends=('rustup' 'clang' 'lld')
+optdepends=('libnotify: desktop notifications when a chat finishes')
+options=('!lto')
+
+_root="$startdir/../.."
+
+pkgver() {
+  grep -m1 '^version' "$_root/Cargo.toml" | cut -d'"' -f2
+}
+
+build() {
+  cd "$_root"
+  # Reuse the checkout's build cache; the pinned toolchain comes from rust-toolchain.toml.
+  CARGO_TARGET_DIR="$_root/target" cargo build --release --locked
+}
+
+package() {
+  cd "$_root"
+  install -Dm755 target/release/omp-ui "$pkgdir/usr/bin/helm"
+  install -Dm644 packaging/helm.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/helm.svg"
+  sed 's|@EXEC@|/usr/bin/helm|' packaging/helm.desktop | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/helm.desktop"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

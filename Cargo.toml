@@ -29,3 +29,6 @@ opt-level = 2
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-component = { path = "vendor/gpui-component" }
+
+[profile.release]
+strip = true

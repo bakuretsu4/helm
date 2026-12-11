@@ -7,8 +7,16 @@ Sessions are read from `~/.omp/agent/sessions` and show up in the sidebar groupe
 
 ## Install
 
-`scripts/install.sh` builds the release binary and installs it as `~/.local/bin/helm` with a launcher entry and icon
-(`scripts/install.sh --uninstall` removes them; your config is left alone).
+Helm needs [omp](https://omp.sh) on your PATH. Pick one:
+
+- **From source:** `scripts/install.sh` builds the release binary and installs it as `~/.local/bin/helm` with a launcher
+  entry and icon (`scripts/install.sh --uninstall` removes them; your config is left alone).
+- **Tarball:** `scripts/package.sh` writes `dist/helm-<version>-x86_64.tar.gz`; unpack it anywhere and run its
+  `install.sh` (same install, no Rust needed).
+- **Arch / CachyOS package:** `scripts/package.sh --arch` also writes `dist/helm-<version>-1-x86_64.pkg.tar.zst`
+  (built from this checkout by `packaging/arch/PKGBUILD`); install it with `sudo pacman -U`.
+
+The window remembers its size and which chats were open (`~/.config/omp-ui/state.json`).
 
 ## Run
 

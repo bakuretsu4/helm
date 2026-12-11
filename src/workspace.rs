@@ -125,6 +125,8 @@ pub struct Workspace {
     pins: std::collections::BTreeSet<String>,
     /// Chats that finished working while another chat was in front; cleared when that chat is shown.
     finished_unseen: HashSet<EntityId>,
+    /// Bumped by every change worth remembering; a save waits for it to hold still.
+    state_gen: u64,
     launch_cwd: PathBuf,
     ui_tx: smol::channel::Sender<UiRequest>,
     _ui_pump: Task<()>,
@@ -162,6 +164,7 @@ impl Workspace {
             active: 0,
             pins: crate::pins::load(),
             finished_unseen: HashSet::new(),
+            state_gen: 0,
             filter,
             backdrop,
             backdrop_ix: 0,
@@ -171,7 +174,9 @@ impl Workspace {
             _ui_pump: ui_pump,
             _subs: vec![sub],
         };
-        this.new_chat(launch_cwd, window, cx);
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| this.persist(window, cx));
+        this._subs.push(bounds_sub);
+        this.restore_chats(launch_cwd, window, cx);
         this.rescan(cx);
         // Dev hooks for scripted runs: open a session file, then send a prompt.
         if let Some(meta) = std::env::var_os("OMP_UI_OPEN").and_then(|p| sessions::read_head(std::path::Path::new(&p))) {
@@ -235,9 +240,73 @@ impl Workspace {
         .detach();
     }
 
+    /// Reopens the chats that were open last time (their omp processes start only when used), or starts a
+    /// fresh chat when there is nothing to reopen.
+    fn restore_chats(&mut self, launch_cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = crate::state::State::load();
+        for path in &saved.chats {
+            if let Some(meta) = sessions::read_head(path) {
+                let cwd = PathBuf::from(&meta.cwd);
+                let ui_tx = self.ui_tx.clone();
+                let chat = cx.new(|cx| ChatView::new(cwd, Some(meta), ui_tx, window, cx));
+                self.adopt(chat, window, cx);
+            }
+        }
+        if self.chats.is_empty() {
+            self.new_chat(launch_cwd, window, cx);
+        } else {
+            // Only the saved indexes that were reopened count; a missing file shifts the rest.
+            let wanted = saved.chats.get(saved.active).and_then(|p| sessions::read_head(p)).map(|m| m.path);
+            let ix = wanted.and_then(|path| self.chats.iter().position(|c| c.read(cx).session_path.as_ref() == Some(&path))).unwrap_or(self.chats.len() - 1);
+            self.switch_chat(ix, window, cx);
+        }
+    }
+
+    /// Remembers the window size and the open chats once things have been quiet for a moment.
+    fn persist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state_gen += 1;
+        let generation = self.state_gen;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.state_gen == generation {
+                    this.write_state(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn write_state(&self, window: &Window, cx: &App) {
+        let mut state = crate::state::State::default();
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            // Fullscreen is a mode of the moment, not a size to come back to.
+            WindowBounds::Fullscreen(b) => (b, false),
+        };
+        state.width = bounds.size.width.as_f32();
+        state.height = bounds.size.height.as_f32();
+        state.maximized = maximized;
+        let mut active_path = None;
+        for (i, chat) in self.chats.iter().enumerate() {
+            if let Some(path) = chat.read(cx).session_path.clone() {
+                if i == self.active {
+                    active_path = Some(state.chats.len());
+                }
+                state.chats.push(path);
+            }
+        }
+        state.active = active_path.unwrap_or(state.chats.len().saturating_sub(1));
+        state.save();
+    }
+
     fn adopt(&mut self, chat: Entity<ChatView>, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe_in(&chat, window, |this, chat, event: &ChatEvent, window, cx| match event {
-            ChatEvent::SessionChanged => this.rescan(cx),
+            ChatEvent::SessionChanged => {
+                this.rescan(cx);
+                this.persist(window, cx);
+            }
             ChatEvent::DictationAnswer(yes) => this.dictation_answer(chat.clone(), *yes, window, cx),
         });
         self._subs.push(sub);
@@ -268,6 +337,7 @@ impl Workspace {
         self.finished_unseen.remove(&self.chats[self.active].entity_id());
         let chat = self.chats[self.active].clone();
         chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+        self.persist(window, cx);
         cx.notify();
     }
 
@@ -283,6 +353,7 @@ impl Workspace {
             self.finished_unseen.remove(&self.chats[ix].entity_id());
             let chat = self.chats[ix].clone();
             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+            self.persist(window, cx);
             cx.notify();
             return;
         }
@@ -344,6 +415,7 @@ impl Workspace {
         self.active = ix;
         self.finished_unseen.remove(&chat.entity_id());
         chat.update(cx, |c, cx| c.focus_input(window, cx));
+        self.persist(window, cx);
         cx.notify();
     }
 
@@ -394,6 +466,7 @@ impl Workspace {
             let active = self.chats[self.active].clone();
             active.update(cx, |c, cx| c.focus_input(window, cx));
         }
+        self.persist(window, cx);
         cx.notify();
     }
 
@@ -450,6 +523,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| this.rescan(cx));
         })
         .detach();
+        self.persist(window, cx);
         cx.notify();
     }
 

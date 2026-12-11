@@ -23,6 +23,7 @@ mod ring;
 mod model;
 mod notify;
 mod sessions;
+mod state;
 mod subagents;
 mod script;
 mod settings;
@@ -47,9 +48,11 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
+        // Size and maximised state come back from last time; a compositor places the window itself.
+        let saved = state::State::load();
+        let bounds = Bounds::centered(None, size(px(saved.width), px(saved.height)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(if saved.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
             titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
             // Matches StartupWMClass in packaging/helm.desktop, so the launcher icon is used for the window.
             app_id: Some("helm".into()),
