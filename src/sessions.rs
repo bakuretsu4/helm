@@ -68,7 +68,8 @@ pub fn read_head(path: &Path) -> Option<SessionMeta> {
             Some("session") => {
                 id = entry.get("id").and_then(Value::as_str).unwrap_or("").into();
                 cwd = entry.get("cwd").and_then(Value::as_str).unwrap_or("").into();
-                if let Some(t) = entry.get("title").and_then(Value::as_str) {
+                // omp journals a rename as a `title` line ahead of the header; the header's own title is older.
+                if let Some(t) = entry.get("title").and_then(Value::as_str).filter(|_| title.is_empty()) {
                     title = t.into();
                 }
             }
@@ -308,6 +309,17 @@ mod tests {
         assert_eq!(branch_entries(&path, Some("u1"))[0].parent, None);
         assert_eq!(branch_entries(&path, None)[2].parent.as_deref(), Some("a1"));
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_rename_line_ahead_of_the_header_wins() {
+        let path = write_session(&[
+            r#"{"type":"title","v":1,"title":"Renamed","source":"user"}"#,
+            r#"{"type":"session","id":"s1","cwd":"/work","title":"Original"}"#,
+        ]);
+        let meta = read_head(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(meta.title, "Renamed");
     }
 
     #[test]

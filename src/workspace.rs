@@ -17,22 +17,31 @@ use crate::{
     backdrop::BackdropView,
     chat::{ChatEvent, ChatView},
     config::{BUILTIN_ASCII, Backdrop, Config},
+    palette::PaletteAction,
     sessions::{self, SessionMeta},
     theme::{self, Palette},
     ui_tools::{Op, Reply, UiRequest},
 };
 
-actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings]);
+actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-b", CycleBackdrop, None),
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("ctrl-f", FindInChat, None),
     ]);
 }
 
+fn entry(label: &str, hint: &str, action: PaletteAction) -> crate::palette::Entry {
+    crate::palette::Entry { label: label.to_owned(), hint: hint.to_owned(), action }
+}
+
 const GROUP_LIMIT: usize = 8;
+/// Sidebar group key of pinned chats; not a real path.
+const PINNED: &str = "\u{0}pinned";
 
 pub struct Workspace {
     config: Config,
@@ -43,6 +52,7 @@ pub struct Workspace {
     backdrop: Entity<BackdropView>,
     backdrop_ix: usize,
     expanded_groups: HashSet<String>,
+    pins: std::collections::BTreeSet<String>,
     launch_cwd: PathBuf,
     ui_tx: smol::channel::Sender<UiRequest>,
     _ui_pump: Task<()>,
@@ -78,6 +88,7 @@ impl Workspace {
             sessions: Vec::new(),
             chats: Vec::new(),
             active: 0,
+            pins: crate::pins::load(),
             filter,
             backdrop,
             backdrop_ix: 0,
@@ -170,6 +181,108 @@ impl Workspace {
         let ui_tx = self.ui_tx.clone();
         let chat = cx.new(|cx| ChatView::new(cwd, Some(meta), ui_tx, window, cx));
         self.adopt(chat, window, cx);
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pins.contains(id)
+    }
+
+    pub fn toggle_pin(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.pins.remove(&id) {
+            self.pins.insert(id);
+        }
+        crate::pins::save(&self.pins);
+        cx.notify();
+    }
+
+    /// Renames a chat through omp, opening it first when it is not open (omp owns the file).
+    pub fn rename_session(&mut self, meta: SessionMeta, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_session(meta.clone(), window, cx);
+        if let Some(chat) = self.chats.iter().find(|c| c.read(cx).session_path.as_ref() == Some(&meta.path)).cloned() {
+            chat.update(cx, |chat, cx| chat.rename(name, cx));
+        }
+    }
+
+    /// Removes a chat's session file and artifact directory. An open chat's omp process is stopped first:
+    /// it rewrites the session file as it exits, which would bring a deleted chat back.
+    pub fn delete_session(&mut self, meta: SessionMeta, window: &mut Window, cx: &mut Context<Self>) {
+        let open_at = self.chats.iter().position(|c| c.read(cx).session_path.as_ref() == Some(&meta.path));
+        let client = open_at.and_then(|ix| {
+            let chat = self.chats.remove(ix);
+            if self.active >= self.chats.len() {
+                self.active = self.chats.len().saturating_sub(1);
+            }
+            chat.update(cx, |c, _| c.take_client())
+        });
+        if self.pins.remove(&meta.id) {
+            crate::pins::save(&self.pins);
+        }
+        self.sessions.retain(|s| s.path != meta.path);
+        if self.chats.is_empty() {
+            let cwd = PathBuf::from(&meta.cwd);
+            self.new_chat(if cwd.is_dir() { cwd } else { self.launch_cwd.clone() }, window, cx);
+        }
+        let path = meta.path.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Some(client) = client {
+                        stop_server(client);
+                    }
+                    std::fs::remove_file(&path).ok();
+                    std::fs::remove_dir_all(path.with_extension("")).ok();
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.rescan(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut entries = vec![
+            entry("New chat", "Ctrl+N", PaletteAction::NewChat),
+            entry("Settings", "Ctrl+,", PaletteAction::Settings),
+            entry("Connections", "accounts, MCP, skills", PaletteAction::Connections),
+            entry("Find in this chat", "Ctrl+F", PaletteAction::Find),
+            entry("Toggle activity panel", "todos, subagents, goal", PaletteAction::Activity),
+            entry("Next backdrop", "Ctrl+B", PaletteAction::Backdrop),
+        ];
+        if let Some(chat) = self.chats.get(self.active) {
+            entries.extend(chat.read(cx).slash_commands().into_iter().map(|(name, description)| entry(&format!("/{name}"), &description, PaletteAction::Slash(name))));
+        }
+        entries.extend(self.sessions.iter().map(|m| entry(&m.title, &sessions::project_label(&m.cwd), PaletteAction::Open(m.clone()))));
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| crate::palette::open(this, entries, window, cx));
+    }
+
+    pub fn run_palette(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.chats.get(self.active).cloned();
+        match action {
+            PaletteAction::NewChat => {
+                let cwd = active.map(|c| c.read(cx).cwd.clone()).unwrap_or_else(|| self.launch_cwd.clone());
+                self.new_chat(cwd, window, cx);
+            }
+            PaletteAction::Settings => self.open_settings(window, cx),
+            PaletteAction::Connections => self.open_library(window, cx),
+            PaletteAction::Backdrop => self.cycle_backdrop(cx),
+            PaletteAction::Open(meta) => self.open_session(meta, window, cx),
+            PaletteAction::Find => {
+                if let Some(chat) = active {
+                    chat.update(cx, |c, cx| c.open_search(window, cx));
+                }
+            }
+            PaletteAction::Activity => {
+                if let Some(chat) = active {
+                    chat.update(cx, |c, cx| c.toggle_activity(cx));
+                }
+            }
+            PaletteAction::Slash(name) => {
+                if let Some(chat) = active {
+                    chat.update(cx, |c, cx| c.set_draft(format!("/{name} "), window, cx));
+                }
+            }
+        }
     }
 
     pub fn active_chat(&self) -> Option<Entity<ChatView>> {
@@ -287,10 +400,15 @@ impl Workspace {
             {
                 continue;
             }
-            groups.entry(meta.cwd.clone()).or_insert_with(|| {
-                order.push(meta.cwd.clone());
+            let group = if self.pins.contains(&meta.id) { PINNED.to_owned() } else { meta.cwd.clone() };
+            groups.entry(group.clone()).or_insert_with(|| {
+                order.push(group);
                 Vec::new()
             }).push(meta);
+        }
+        if let Some(at) = order.iter().position(|g| g == PINNED) {
+            let pinned = order.remove(at);
+            order.insert(0, pinned);
         }
 
         v_flex()
@@ -330,7 +448,8 @@ impl Workspace {
                     .children(order.into_iter().map(|cwd| {
                         let metas = &groups[&cwd];
                         let expanded = self.expanded_groups.contains(&cwd) || !query.is_empty();
-                        let shown = if expanded { metas.len() } else { metas.len().min(GROUP_LIMIT) };
+                        let pinned_group = cwd == PINNED;
+                        let shown = if expanded || pinned_group { metas.len() } else { metas.len().min(GROUP_LIMIT) };
                         let more = metas.len() - shown;
                         let cwd_new = PathBuf::from(&cwd);
                         let cwd_toggle = cwd.clone();
@@ -342,37 +461,62 @@ impl Workspace {
                                     .py_1()
                                     .items_center()
                                     .justify_between()
-                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(sessions::project_label(&cwd)))
-                                    .child(
-                                        Button::new(SharedString::from(format!("grp-new-{cwd}")))
-                                            .ghost()
-                                            .xsmall()
-                                            .label("+")
-                                            .on_click(cx.listener(move |this, _, window, cx| this.new_chat(cwd_new.clone(), window, cx))),
-                                    ),
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(if pinned_group { "Pinned".to_owned() } else { sessions::project_label(&cwd) }))
+                                    .when(!pinned_group, |d| {
+                                        d.child(
+                                            Button::new(SharedString::from(format!("grp-new-{cwd}")))
+                                                .ghost()
+                                                .xsmall()
+                                                .label("+")
+                                                .on_click(cx.listener(move |this, _, window, cx| this.new_chat(cwd_new.clone(), window, cx))),
+                                        )
+                                    }),
                             )
                             .children(metas.iter().take(shown).map(|meta| {
                                 let is_active = active_path.as_ref() == Some(&meta.path);
                                 let is_live = live.contains(&meta.path);
                                 let m = (*meta).clone();
+                                let manage = (*meta).clone();
+                                let group = SharedString::from(format!("row-{}", meta.id));
                                 h_flex()
-                                    .id(SharedString::from(meta.id.clone()))
+                                    .group(group.clone())
                                     .w_full()
-                                    .px_2()
-                                    .py_1p5()
-                                    .gap_2()
+                                    .pr_1()
                                     .rounded_lg()
-                                    .cursor_pointer()
                                     .items_center()
                                     .when(is_active, |d| d.bg(p.surface_hi))
                                     .hover(|s| s.bg(p.surface))
-                                    .child(div().flex_1().min_w_0().truncate().text_sm().text_color(if is_active { p.text } else { p.muted }).child(meta.title.clone()))
-                                    .child(if is_live {
-                                        div().text_xs().text_color(p.accent).child("●")
-                                    } else {
-                                        div().text_xs().text_color(p.muted).child(sessions::relative_time(meta.updated))
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| this.open_session(m.clone(), window, cx)))
+                                    .child(
+                                        h_flex()
+                                            .id(SharedString::from(meta.id.clone()))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px_2()
+                                            .py_1p5()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .items_center()
+                                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(if is_active { p.text } else { p.muted }).child(meta.title.clone()))
+                                            .child(if is_live {
+                                                div().text_xs().text_color(p.accent).child("●")
+                                            } else {
+                                                div().text_xs().text_color(p.muted).child(sessions::relative_time(meta.updated))
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| this.open_session(m.clone(), window, cx))),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("manage-{}", meta.id)))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("⋯")
+                                            .invisible()
+                                            .group_hover(group, |s| s.visible())
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let (workspace, meta) = (cx.entity(), manage.clone());
+                                                window.defer(cx, move |window, cx| crate::manage::open(workspace, meta, window, cx));
+                                                let _ = this;
+                                            })),
+                                    )
                             }))
                             .when(more > 0, |d| {
                                 d.child(
@@ -434,6 +578,8 @@ impl Render for Workspace {
             .text_color(p.text)
             .on_action(cx.listener(|this, _: &CycleBackdrop, _, cx| this.cycle_backdrop(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| this.run_palette(PaletteAction::Find, window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
                 let cwd = this.chats.get(this.active).map(|c| c.read(cx).cwd.clone()).unwrap_or_else(|| this.launch_cwd.clone());
                 this.new_chat(cwd, window, cx);
@@ -456,4 +602,20 @@ fn capture(window: &Window) -> Result<Reply, String> {
     let mut png = Vec::new();
     shot.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| format!("png encoding failed: {e}"))?;
     Ok(Reply { text: format!("Screenshot of the omp-ui window ({}x{}).", shot.width(), shot.height()), png: Some(png) })
+}
+
+/// Waits for in-flight calls to let go of the client, then shuts the omp process down and waits for it.
+fn stop_server(mut client: std::sync::Arc<omp_rpc::Client>) {
+    for _ in 0..50 {
+        match std::sync::Arc::try_unwrap(client) {
+            Ok(client) => {
+                let _ = client.close();
+                return;
+            }
+            Err(shared) => {
+                client = shared;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
 }

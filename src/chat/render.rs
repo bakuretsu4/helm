@@ -693,6 +693,7 @@ impl ChatView {
                                 this.model_menu = false;
                                 cx.notify();
                             })))
+                            .child(Button::new("mic").ghost().xsmall().label(self.voice_label()).on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx))))
                             .child(
                                 Button::new("model-chip")
                                     .ghost()
@@ -748,7 +749,15 @@ impl Render for ChatView {
                 let ix = first + i;
                 let el = self.render_item(ix, item, p, mono.clone(), cx);
                 let actions = self.branch_actions(ix, item, cx);
-                anim::rise(div().w_full().group(format!("msg-{ix}")).child(el).children(actions), format!("item-{ix}"), ix >= self.fresh_from, cx)
+                let current = self.current_match() == Some(ix);
+                let row = div()
+                    .id(SharedString::from(format!("row-{ix}")))
+                    .w_full()
+                    .group(format!("msg-{ix}"))
+                    .when(current, |d| d.anchor_scroll(Some(self.search_anchor.clone())).border_l_2().border_color(p.accent).pl_2())
+                    .child(el)
+                    .children(actions);
+                anim::rise(row, format!("item-{ix}"), ix >= self.fresh_from, cx)
             })
             .collect();
         let empty = self.items.is_empty();
@@ -781,8 +790,8 @@ impl Render for ChatView {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.close_menus(cx) {
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.close_menus(cx) || this.close_search(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -792,6 +801,7 @@ impl Render for ChatView {
                 }
             }))
             .child(self.header(p, cx))
+            .children(self.search_bar(p, cx))
             .child(
                 div()
                     .id("transcript")

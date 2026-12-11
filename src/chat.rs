@@ -5,6 +5,8 @@ mod composer;
 mod render;
 mod tree;
 mod goal;
+mod search;
+mod voice;
 mod side;
 
 use std::{
@@ -125,6 +127,12 @@ pub struct ChatView {
     goal_input: Entity<InputState>,
     /// A goal typed before omp was running (resumed chats launch it lazily).
     pending_goal: Option<String>,
+    search: Option<search::Search>,
+    search_anchor: ScrollAnchor,
+    voice: voice::Voice,
+    voice_base: String,
+    voice_capture: String,
+    pending_rename: Option<String>,
     stats: Option<SessionStats>,
     pending_side: Option<String>,
     /// Leading steering messages the agent already took; they can no longer be taken back.
@@ -200,6 +208,7 @@ impl ChatView {
             }
         });
 
+        let scroll = ScrollHandle::new();
         let mut this = Self {
             cwd,
             session_path: None,
@@ -218,7 +227,7 @@ impl ChatView {
             state: None,
             dialogs: Vec::new(),
             expanded: HashSet::new(),
-            scroll: ScrollHandle::new(),
+            scroll: scroll.clone(),
             commands: Vec::new(),
             models: Vec::new(),
             model_menu: false,
@@ -234,6 +243,12 @@ impl ChatView {
             steer_input,
             goal_input,
             pending_goal: None,
+            search: None,
+            search_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            voice: voice::Voice::Idle,
+            voice_base: String::new(),
+            voice_capture: String::new(),
+            pending_rename: None,
             stats: None,
             pending_side: None,
             queue_live: 0,
@@ -304,6 +319,9 @@ impl ChatView {
                 self.refresh_state(cx);
                 self.load_models(cx);
                 self.init_subagents(cx);
+                if let Some(name) = self.pending_rename.take() {
+                    self.rename(name, cx);
+                }
                 if let Some(question) = self.pending_side.take() {
                     self.ask_side(question, cx);
                 }
@@ -491,10 +509,15 @@ impl ChatView {
                 }
                 self.refresh_state(cx);
                 if completed {
+                    // The session file exists by now, and its title or modified time changed.
+                    cx.emit(ChatEvent::SessionChanged);
                     self.after_turn(cx);
                 }
             }
             RpcNotification::SessionSettled(_) => self.refresh_state(cx),
+            RpcNotification::DictationState(e) => self.on_dictation_state(e, cx),
+            RpcNotification::DictationTranscript(e) => self.on_dictation_transcript(e, window, cx),
+            RpcNotification::DictationEnd(e) => self.on_dictation_end(e, window, cx),
             RpcNotification::BtwRecord(e) => self.on_btw_record(e.record, cx),
             RpcNotification::BtwDelta(e) => self.on_btw_delta(&e.record_id, &e.delta, cx),
             RpcNotification::SubagentLifecycle(e) => self.on_subagent_lifecycle(&e.payload, cx),
@@ -890,9 +913,31 @@ fn result_text(result: &Value) -> String {
 
 /// What the Connections sheet needs from a chat.
 impl ChatView {
+    /// Names the session (omp rewrites the file header, which the sidebar reads).
+    pub fn rename(&mut self, name: String, cx: &mut Context<Self>) {
+        self.title = name.clone();
+        self.named = true;
+        if self.client.is_none() {
+            self.pending_rename = Some(name);
+            self.start(cx);
+            cx.notify();
+            return;
+        }
+        self.call_bg(SetSessionNameCommand { name }, cx, |this, result, cx| match result {
+            Ok(_) => cx.emit(ChatEvent::SessionChanged),
+            Err(error) => this.push_notice(format!("Could not rename: {error}"), true, cx),
+        });
+        cx.notify();
+    }
+
     /// Launches omp if this chat has no process yet.
     pub fn ensure_started(&mut self, cx: &mut Context<Self>) {
         self.start(cx);
+    }
+
+    /// Hands the omp process over to be shut down; the chat is going away.
+    pub fn take_client(&mut self) -> Option<Arc<Client>> {
+        self.client.take()
     }
 
     pub fn client(&self) -> Option<Arc<Client>> {
@@ -906,6 +951,20 @@ impl ChatView {
             .filter(|c| matches!(c.source, SlashCommandSource::Skill))
             .map(|c| (c.name.clone(), c.description.clone().unwrap_or_default()))
             .collect()
+    }
+
+    /// Slash commands omp offers (name without the slash, description).
+    pub fn slash_commands(&self) -> Vec<(String, String)> {
+        self.commands.iter().map(|c| (c.name.clone(), c.description.clone().unwrap_or_default())).collect()
+    }
+
+    pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        self.activity_open = !self.activity_open;
+        self.activity_touched = true;
+        if self.activity_open {
+            self.refresh_stats(cx);
+        }
+        cx.notify();
     }
 
     pub fn cwd(&self) -> &std::path::Path {

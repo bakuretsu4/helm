@@ -67,6 +67,16 @@ finished turn for suggestions and one per idle recap. Turn either off in Setting
   commands, ask and remember, ask for commands only, or never ask. Prompts appear in the chat. The default keeps
   whatever omp's own config says.
 
+### Search, palette, chat management and voice
+
+- **Ctrl+F** finds text in the chat (Enter or Next/Prev to step; the match is outlined and older messages are
+  revealed as needed). **Ctrl+K** opens a command palette: app actions, any chat by title, any slash command.
+- A chat row's **⋯** (on hover) opens Chat: rename (written by omp), pin to the top of the sidebar, delete. Deleting
+  stops the chat's omp process first, because omp rewrites its session file on exit.
+- **Dictate** (composer) records through omp's own speech-to-text and fills the composer. It needs `stt.enabled` in
+  omp's settings.
+- Long chats show the newest 60 messages and load older ones on request.
+
 ### Settings
 
 The sidebar's Settings button (or Ctrl+,) opens a sheet with theme, fonts, layout, backdrop and behaviour
