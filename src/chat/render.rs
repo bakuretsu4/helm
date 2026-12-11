@@ -790,6 +790,11 @@ impl Render for ChatView {
                     cx.stop_propagation();
                 }
             }))
+            .on_action(cx.listener(|this, _: &crate::workspace::Dismiss, window, cx| {
+                if !(this.close_menus(cx) || this.close_search(window, cx)) {
+                    cx.propagate();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.close_menus(cx) || this.close_search(window, cx) {
                     cx.stop_propagation();

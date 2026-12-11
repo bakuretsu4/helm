@@ -10,11 +10,13 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::{
     Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    switch::Switch,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use omp_rpc::{Client, GetLoginProvidersCommand, GetLogoutAccountsCommand, LoginProvider, LogoutAccount, LogoutCommand};
+use omp_rpc::{Client, GetLoginProvidersCommand, GetLogoutAccountsCommand, LoginProvider, LogoutAccount, LogoutAccountType, LogoutCommand};
 
 use crate::{chat::ChatView, theme::Palette, workspace::Workspace};
 
@@ -79,13 +81,14 @@ pub struct LibraryView {
     skills: Vec<(String, String)>,
     /// Providers you are not signed in to stay folded away until asked for.
     show_all: bool,
+    show_skills: bool,
 }
 
 impl LibraryView {
     fn new(chat: Entity<ChatView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (cwd, skills) = chat.read_with(cx, |c, _| (c.cwd().to_owned(), c.skills()));
         chat.update(cx, |c, cx| c.ensure_started(cx));
-        let this = Self { chat, accounts: None, mcp: load_mcp(&cwd), skills, show_all: false };
+        let this = Self { chat, accounts: None, mcp: load_mcp(&cwd), skills, show_all: false, show_skills: false };
         this.reload(window, cx);
         this
     }
@@ -166,28 +169,80 @@ impl LibraryView {
     }
 }
 
-fn heading(text: &str, p: Palette) -> Div {
-    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).mt_4().child(text.to_uppercase())
+fn heading(text: &str, count: Option<usize>, p: Palette) -> Div {
+    let label = match count {
+        Some(n) => format!("{}  {n}", text.to_uppercase()),
+        None => text.to_uppercase(),
+    };
+    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).mt_6().mb_2().child(label)
+}
+
+fn card(p: Palette) -> Div {
+    v_flex().w_full().gap_1().px_3().py_2().rounded_lg().border_1().border_color(p.border).bg(p.surface)
+}
+
+/// The address part of an account label: "me@x.com (me@x.com's Organization)" shows as "me@x.com".
+fn short_label(label: &str) -> &str {
+    label.split(" (").next().unwrap_or(label).trim()
+}
+
+/// Accounts of one provider with identical labels folded into one row and a count.
+fn fold_accounts<'a>(accounts: &[&'a LogoutAccount]) -> Vec<(&'a LogoutAccount, usize)> {
+    let mut rows: Vec<(&LogoutAccount, usize)> = Vec::new();
+    for account in accounts {
+        match rows.iter_mut().find(|(a, _)| short_label(&a.label) == short_label(&account.label) && a.r#type == account.r#type) {
+            Some((_, n)) => *n += 1,
+            None => rows.push((account, 1)),
+        }
+    }
+    rows
 }
 
 impl Render for LibraryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.global::<Palette>();
+        let signed_in = self.accounts.as_ref().and_then(|a| a.as_ref().ok()).map(|a| a.providers.iter().filter(|p| p.authenticated).count());
         let accounts = match &self.accounts {
             None => v_flex().child(div().text_sm().text_color(p.muted).child("Loading…")),
             Some(Err(error)) => v_flex().child(div().text_sm().text_color(p.danger).child(error.clone())),
-            Some(Ok(a)) => v_flex().gap_1().children(a.providers.iter().enumerate().filter(|(_, p)| self.show_all || p.authenticated).map(|(i, provider)| {
-                let mine: Vec<&LogoutAccount> = a.accounts.iter().filter(|x| x.provider == provider.id).collect();
-                let first = provider.clone();
-                v_flex()
-                    .gap_1()
-                    .child(
+            Some(Ok(a)) => v_flex()
+                .gap_2()
+                .children(a.providers.iter().enumerate().filter(|(_, p)| p.authenticated).map(|(i, provider)| {
+                    let mine: Vec<&LogoutAccount> = a.accounts.iter().filter(|x| x.provider == provider.id).collect();
+                    card(p)
+                        .child(h_flex().gap_2().items_center().child(div().size(px(7.)).rounded_full().bg(p.ok)).child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(provider.name.clone())))
+                        .children(fold_accounts(&mine).into_iter().enumerate().map(|(j, (account, count))| {
+                            let target = account.clone();
+                            let kind = match account.r#type {
+                                LogoutAccountType::Oauth => "OAuth",
+                                LogoutAccountType::ApiKey => "API key",
+                            };
+                            h_flex()
+                                .gap_2()
+                                .pl_4()
+                                .items_center()
+                                .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(short_label(&account.label).to_owned()))
+                                .when(count > 1, |d| d.child(div().text_xs().text_color(p.muted).child(format!("×{count}"))))
+                                .child(div().text_xs().text_color(p.muted).child(kind))
+                                .child(
+                                    Button::new(SharedString::from(format!("logout-{i}-{j}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Sign out")
+                                        .on_click(cx.listener(move |this, _, window, cx| this.sign_out(&target, window, cx))),
+                                )
+                        }))
+                }))
+                .when(self.show_all, |d| {
+                    d.children(a.providers.iter().enumerate().filter(|(_, p)| !p.authenticated).map(|(i, provider)| {
+                        let first = provider.clone();
                         h_flex()
-                            .justify_between()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(provider.name.clone()))
-                            .child(if provider.authenticated {
-                                div().text_xs().text_color(p.ok).child("signed in").into_any_element()
-                            } else if provider.available {
+                            .w_full()
+                            .gap_2()
+                            .px_3()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.muted).child(provider.name.clone()))
+                            .child(if provider.available {
                                 Button::new(SharedString::from(format!("login-{i}")))
                                     .ghost()
                                     .xsmall()
@@ -196,54 +251,39 @@ impl Render for LibraryView {
                                     .into_any_element()
                             } else {
                                 div().text_xs().text_color(p.muted).child("unavailable").into_any_element()
-                            }),
-                    )
-                    .children(mine.into_iter().enumerate().map(|(j, account)| {
-                        let target = account.clone();
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .pl_3()
-                            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(p.muted).child(format!("{} · {}", account.label, account.detail)))
-                            .child(
-                                Button::new(SharedString::from(format!("logout-{i}-{j}")))
-                                    .flex_shrink_0()
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Sign out")
-                                    .on_click(cx.listener(move |this, _, window, cx| this.sign_out(&target, window, cx))),
-                            )
+                            })
                     }))
-            })),
+                }),
         };
-        let mcp = v_flex().gap_1().children(self.mcp.iter().enumerate().map(|(i, server)| {
+        let mcp = v_flex().gap_2().children(self.mcp.iter().enumerate().map(|(i, server)| {
             let target = server.clone();
-            h_flex()
-                .justify_between()
-                .child(
-                    v_flex()
-                        .child(div().text_sm().text_color(if server.enabled { p.text } else { p.muted }).child(server.name.clone()))
-                        .child(div().text_xs().text_color(p.muted).child(format!("{} · {}", server.kind, server.target))),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("mcp-{i}")))
-                        .ghost()
-                        .xsmall()
-                        .label(if server.enabled { "Disable" } else { "Enable" })
-                        .on_click(cx.listener(move |this, _, window, cx| this.mcp_toggle(&target, window, cx))),
-                )
+            card(p).child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_sm().text_color(if server.enabled { p.text } else { p.muted }).child(server.name.clone()))
+                            .child(div().truncate().text_xs().text_color(p.muted).child(format!("{} · {}", server.kind, server.target))),
+                    )
+                    .child(Switch::new(SharedString::from(format!("mcp-{i}"))).checked(server.enabled).on_click(cx.listener(move |this, _, window, cx| this.mcp_toggle(&target, window, cx)))),
+            )
         }));
+        let skill_count = self.skills.len();
         let skills = v_flex().gap_1().children(self.skills.iter().enumerate().map(|(i, (name, description))| {
             let name = name.clone();
             h_flex()
                 .gap_3()
-                .justify_between()
+                .px_1()
+                .items_center()
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().text_color(p.text).child(format!("/{name}")))
-                        .child(div().text_xs().text_color(p.muted).truncate().child(description.clone())),
+                        .child(div().truncate().text_sm().text_color(p.text).child(format!("/{name}")))
+                        .child(div().truncate().text_xs().text_color(p.muted).child(description.clone())),
                 )
                 .child(Button::new(SharedString::from(format!("skill-{i}"))).ghost().xsmall().label("Use").on_click(cx.listener(move |this, _, window, cx| this.use_skill(&name, window, cx))))
         }));
@@ -251,32 +291,61 @@ impl Render for LibraryView {
             .id("library")
             .size_full()
             .overflow_y_scroll()
-            .px_4()
-            .pb_6()
-            .child(heading("Accounts", p))
+            .px_5()
+            .pb_8()
+            .child(heading("Accounts", signed_in, p))
             .child(accounts)
             .when(self.accounts.as_ref().is_some_and(|a| a.is_ok()), |d| {
                 d.child(
-                    Button::new("show-all-providers")
-                        .ghost()
-                        .xsmall()
-                        .label(if self.show_all { "Hide other providers" } else { "Other providers…" })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_all = !this.show_all;
-                            cx.notify();
-                        })),
+                    div().mt_2().child(
+                        Button::new("show-all-providers")
+                            .ghost()
+                            .xsmall()
+                            .label(if self.show_all { "Hide other providers" } else { "Sign in to another provider…" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_all = !this.show_all;
+                                cx.notify();
+                            })),
+                    ),
                 )
             })
-            .child(heading("MCP servers", p))
+            .child(heading("MCP servers", Some(self.mcp.len()), p))
             .child(if self.mcp.is_empty() { div().text_sm().text_color(p.muted).child("None configured.").into_any_element() } else { mcp.into_any_element() })
-            .child(heading("Skills", p))
-            .child(if self.skills.is_empty() { div().text_sm().text_color(p.muted).child("None reported yet.").into_any_element() } else { skills.into_any_element() })
+            .child(heading("Skills", Some(skill_count), p))
+            .child(if skill_count == 0 {
+                div().text_sm().text_color(p.muted).child("None reported yet.").into_any_element()
+            } else if self.show_skills {
+                v_flex()
+                    .gap_2()
+                    .child(Button::new("hide-skills").ghost().xsmall().label("Hide skills").on_click(cx.listener(|this, _, _, cx| {
+                        this.show_skills = false;
+                        cx.notify();
+                    })))
+                    .child(skills)
+                    .into_any_element()
+            } else {
+                Button::new("show-skills")
+                    .ghost()
+                    .xsmall()
+                    .label(format!("Show {skill_count} skills"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_skills = true;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{McpServer, parse_mcp};
+    use super::{McpServer, parse_mcp, short_label};
+
+    #[test]
+    fn account_labels_show_just_the_address() {
+        assert_eq!(short_label("me@x.com (me@x.com's Organization)"), "me@x.com");
+        assert_eq!(short_label("plain"), "plain");
+    }
 
     #[test]
     fn mcp_servers_list_without_their_secrets() {

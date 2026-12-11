@@ -4,7 +4,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 extern crate gpui_kit as gpui;
 use gpui_kit::component::{
-    Sizable as _,
+    Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -23,7 +23,27 @@ use crate::{
     ui_tools::{Op, Reply, UiRequest},
 };
 
-actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat]);
+actions!(omp_ui, [CycleBackdrop, NewChat, OpenSettings, OpenPalette, FindInChat, Dismiss]);
+
+/// Escape closes whatever is on top. Menus and the find bar belong to the chat, which handles `Dismiss`
+/// itself; a sheet or dialog is closed here, whatever has the focus, when nothing nearer took the key.
+pub fn bind_dismiss(cx: &mut App) {
+    cx.on_action(|_: &Dismiss, cx| {
+        // The window is being updated while its key event dispatches, so close after it is done.
+        cx.defer(|cx| {
+            // The app has one window; `active_window` can be empty while the compositor has not focused it.
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, cx| {
+                    if window.has_active_dialog(cx) {
+                        window.close_dialog(cx);
+                    } else if window.has_active_sheet(cx) {
+                        window.close_sheet(cx);
+                    }
+                });
+            }
+        });
+    });
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -31,6 +51,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("escape", Dismiss, None),
         KeyBinding::new("ctrl-f", FindInChat, None),
     ]);
 }

@@ -23,7 +23,9 @@ debug = "line-tables-only"
 opt-level = 2
 
 # Vendored copies of the Linux platform and wgpu renderer with `Window::render_to_image`
-# implemented for real windows (upstream only supports it on the test platform).
+# implemented for real windows (upstream only supports it on the test platform), and of gpui-component
+# with the hand cursor on every enabled button.
 [patch.crates-io]
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui-component = { path = "vendor/gpui-component" }

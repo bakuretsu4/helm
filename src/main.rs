@@ -31,6 +31,7 @@ fn main() {
         cx.set_global(config.clone());
         theme::install(&config, cx);
         workspace::bind_keys(cx);
+        workspace::bind_dismiss(cx);
         cx.activate(true);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
