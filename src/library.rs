@@ -169,7 +169,7 @@ impl LibraryView {
     }
 }
 
-fn heading(text: &str, count: Option<usize>, p: Palette) -> Div {
+pub(crate) fn heading(text: &str, count: Option<usize>, p: Palette) -> Div {
     let label = match count {
         Some(n) => format!("{}  {n}", text.to_uppercase()),
         None => text.to_uppercase(),
@@ -177,7 +177,7 @@ fn heading(text: &str, count: Option<usize>, p: Palette) -> Div {
     div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).mt_6().mb_2().child(label)
 }
 
-fn card(p: Palette) -> Div {
+pub(crate) fn card(p: Palette) -> Div {
     v_flex().w_full().gap_1().px_3().py_2().rounded_lg().border_1().border_color(p.border).bg(p.surface)
 }
 

@@ -10,6 +10,7 @@ mod attach;
 mod backdrop;
 mod scene;
 mod themes;
+mod usage;
 mod branches;
 mod chat;
 mod config;

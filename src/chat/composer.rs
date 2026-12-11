@@ -102,6 +102,11 @@ impl ChatView {
         if text.contains('@') && cx.global::<Config>().autocomplete {
             self.load_files(cx);
         }
+        // A resumed chat has no omp yet, so it knows no commands; typing a slash starts it (once, so a failing
+        // start is not retried on every key).
+        if text == "/" && self.commands.is_empty() {
+            self.ensure_started(cx);
+        }
         cx.notify();
     }
 

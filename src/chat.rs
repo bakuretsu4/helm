@@ -358,6 +358,7 @@ impl ChatView {
                 self.client = Some(client.clone());
                 self.refresh_state(cx);
                 self.load_models(cx);
+                self.load_commands(cx);
                 self.init_subagents(cx);
                 if let Some(name) = self.pending_rename.take() {
                     self.rename(name, cx);
@@ -391,6 +392,22 @@ impl ChatView {
             AgentMsg::Event(_) => {}
         }
         cx.notify();
+    }
+
+    /// The slash-command catalog. omp also pushes it, but a push can arrive before we listen, and a
+    /// resumed chat has no omp running yet, so ask for it explicitly once started.
+    fn load_commands(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.call(&GetAvailableCommandsCommand {}) }).await;
+            if let Ok(commands) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.commands = commands;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn refresh_state(&mut self, cx: &mut Context<Self>) {

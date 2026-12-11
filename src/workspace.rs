@@ -534,6 +534,7 @@ impl Workspace {
             entry("Close this chat", "Ctrl+W, stops its omp process", PaletteAction::CloseChat),
             entry("Settings", "Ctrl+,", PaletteAction::Settings),
             entry("Connections", "accounts, MCP, skills", PaletteAction::Connections),
+            entry("Usage", "rate limits for every provider and account", PaletteAction::Usage),
             entry("Find in this chat", "Ctrl+F", PaletteAction::Find),
             entry("Toggle activity panel", "todos, subagents, goal", PaletteAction::Activity),
             entry("Next backdrop", "Ctrl+B", PaletteAction::Backdrop),
@@ -565,6 +566,7 @@ impl Workspace {
                 }
             }
             PaletteAction::Connections => self.open_library(window, cx),
+            PaletteAction::Usage => self.open_usage(window, cx),
             PaletteAction::Backdrop => self.cycle_backdrop(cx),
             PaletteAction::Open(meta) => self.open_session(meta, window, cx),
             PaletteAction::Find => {
@@ -592,6 +594,10 @@ impl Workspace {
     pub fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity();
         window.defer(cx, move |window, cx| crate::library::open(this, window, cx));
+    }
+
+    pub fn open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.defer(cx, move |window, cx| crate::usage::open(window, cx));
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -893,9 +899,15 @@ impl Workspace {
                                     .small()
                                     .label("Connections")
                                     .on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx))),
+                            )
+                            .child(
+                                Button::new("open-usage")
+                                    .ghost()
+                                    .small()
+                                    .label("Usage")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx))),
                             ),
-                    )
-                    .child(div().text_xs().text_color(p.muted).child("Ctrl+,")),
+                    ),
             )
             .into_any_element()
     }
